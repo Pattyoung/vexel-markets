@@ -10,11 +10,15 @@ import { requestContext } from "./context";
 import { Database } from "./database";
 import { LedgerService } from "./ledger";
 
+import { MarketController } from "./market/controller";
+import { MarketRuntime } from "./market/runtime";
+import { MarketStore } from "./market/store";
+
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }])],
-  controllers: [IdentityController, CustomerController, AdminController, HealthController],
+  controllers: [IdentityController, CustomerController, AdminController, HealthController, MarketController],
   providers: [
-    Database, AuthService, AccountsService, LedgerService, AdminService,
+    Database, AuthService, AccountsService, LedgerService, AdminService, MarketStore, MarketRuntime,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: AccessGuard },
   ],
@@ -29,5 +33,6 @@ export async function createApp() {
   app.setGlobalPrefix("v1");
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true, validationError: { target: false, value: false } }));
   app.enableShutdownHooks();
+  app.get(MarketRuntime).attach(app.getHttpServer());
   return app;
 }

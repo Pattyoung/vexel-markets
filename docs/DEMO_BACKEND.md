@@ -1,6 +1,6 @@
 # Demo backend
 
-The NestJS API implements identity, catalog and virtual-funds operations against PostgreSQL. It listens on loopback and requires TRADING_MODE=demo. The existing frontends continue to use their mock adapters. This release has no trading execution, quotes, external payment credentials or cash settlement.
+The NestJS API implements identity, catalog and virtual-funds operations against PostgreSQL. It listens on loopback and requires TRADING_MODE=demo. The existing frontends continue to use their mock adapters. The optional sourced replay generates demo quotes after policy approval. See the [pricing policy](PRICING_POLICY.md) for setup and monitoring.
 
 ## Run locally
 
@@ -27,6 +27,11 @@ GRANT UPDATE (status) ON vexel.customers, vexel.trading_accounts TO vexel_demo_a
 GRANT UPDATE (listed) ON vexel.instruments TO vexel_demo_api;
 GRANT UPDATE (expires_at) ON vexel.sessions TO vexel_demo_api;
 GRANT DELETE ON vexel.sessions TO vexel_demo_api;
+GRANT SELECT ON vexel.price_policies, vexel.price_approvals, vexel.market_heads,
+  vexel.reference_ticks, vexel.broker_quotes, vexel.market_incidents TO vexel_demo_api;
+GRANT INSERT ON vexel.price_policies, vexel.price_approvals, vexel.market_heads,
+  vexel.reference_ticks, vexel.broker_quotes, vexel.market_incidents TO vexel_demo_api;
+GRANT UPDATE (policy_id,provider,provider_symbol,state) ON vexel.market_heads TO vexel_demo_api;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA vexel TO vexel_demo_api;
 ```
 

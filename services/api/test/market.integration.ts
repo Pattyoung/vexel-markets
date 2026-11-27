@@ -1,0 +1,117 @@
+import "reflect-metadata";
+import { randomUUID } from "node:crypto";
+import type { INestApplication } from "@nestjs/common";
+import { WebSocket } from "ws";
+import { createApp } from "../src/app";
+import { hashPassword, staffTotp } from "../src/auth";
+import { Database } from "../src/database";
+import { MarketStore } from "../src/market/store";
+import { migrate } from "../src/migration-runner";
+
+jest.setTimeout(30_000);
+let app: INestApplication;
+let db: Database;
+let base: string;
+const sockets: WebSocket[] = [];
+
+beforeAll(async () => {
+  app = await createApp();
+  db = app.get(Database);
+  await migrate(db.pool);
+  await app.listen(0, "127.0.0.1");
+  base = await app.getUrl();
+});
+afterAll(async () => {
+  for (const ws of sockets) ws.terminate();
+  await app?.close();
+});
+
+async function call(path: string, token?: string, body?: unknown) {
+  const result = await fetch(base + "/v1" + path, {
+    method: body ? "POST" : "GET",
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: result.status, body: await result.json() };
+}
+
+async function staff(role: string) {
+  const email = `${randomUUID()}@example.test`;
+  const password = "market-test-fixture";
+  const secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+  await db.pool.query("INSERT INTO vexel.users (id,email,display_name,password_hash,role,totp_secret) VALUES ($1,$2,'Fixture staff',$3,$4,$5)",
+    [randomUUID(), email, await hashPassword(password), role, secret]);
+  const login = await call("/auth/login", undefined, { email, password, otp: staffTotp(secret).generate() });
+  expect(login.status).toBe(200);
+  return login.body.token as string;
+}
+
+function stream(token: string, channel: string, accept: (message: any) => boolean) {
+  const ws = new WebSocket(base.replace(/^http/, "ws") + "/v1/market/stream");
+  sockets.push(ws);
+  return new Promise<any>((resolve, reject) => {
+    const timeout = setTimeout(() => { ws.terminate(); reject(new Error("Expected market update not delivered")); }, 5000);
+    ws.on("open", () => ws.send(JSON.stringify({ token, channel })));
+    ws.on("error", error => { clearTimeout(timeout); reject(error); });
+    ws.on("message", raw => {
+      const message = JSON.parse(raw.toString());
+      if (!accept(message)) return;
+      clearTimeout(timeout);
+      ws.close();
+      resolve(message);
+    });
+  });
+}
+
+test("publishes validated quotes, archives evidence and blocks stale and disconnected heads", async () => {
+  const catalog = await staff("catalog");
+  const ops = await staff("operations");
+  const symbol = `TEST-${randomUUID().slice(0, 5).toUpperCase()}`;
+  const instrument = await call("/admin/instruments", catalog, { symbol, name: "Test fixture", assetClass: "metals", baseCurrency: "XAU", quoteCurrency: "USD" });
+  expect(instrument.status).toBe(201);
+  const id = instrument.body.id as string;
+  await db.pool.query("UPDATE vexel.instruments SET listed=true WHERE id=$1", [id]);
+  const proposal = await call(`/admin/market/instruments/${id}/policies`, catalog,
+    { providerSymbol: symbol, tick: "0.01", spreadTicks: 3, maxAgeMs: 1000, futureSkewMs: 0, maxMoveBps: 100, recoveryTicks: 2 });
+  expect(proposal.status).toBe(201);
+  expect((await call(`/admin/market/policies/${proposal.body.id}/approval`, catalog, { reason: "Test fixture" })).status).toBe(403);
+  expect((await call(`/admin/market/policies/${proposal.body.id}/approval`, ops, { reason: "Test fixture" })).status).toBe(201);
+
+  const market = app.get(MarketStore);
+  const epoch = randomUUID();
+  const start = Date.now();
+  const ingest = async (n: number, offset = 0) => {
+    const now = Date.now();
+    return market.ingest({
+    provider: "sourced-replay", symbol, dataset: "synthetic-test-fixture", epoch, raw: { n, bid: "100.04", ask: "100.06" },
+    sourceAt: new Date(start + n).toISOString(), receivedAt: now, replayAt: now + offset,
+    bid: "100.04", ask: "100.06",
+    });
+  };
+  const quotes = stream(catalog, "quotes", message => message.instruments.some((entry: any) => entry.instrumentId === id && entry.status === "available"));
+  await ingest(0);
+  await ingest(1);
+  const update = await quotes;
+  const quote = update.instruments.find((entry: any) => entry.instrumentId === id).quote;
+  expect(quote).toMatchObject({ bid: "100.03", ask: "100.06", policyId: proposal.body.id });
+  expect(await db.transaction(client => market.lockUsableQuote(client, id, quote.id))).toBeDefined();
+  const evidence = await call(`/admin/market/quotes/${quote.id}`, ops);
+  expect(evidence.body.reference).toMatchObject({ raw: { n: 1, bid: "100.04", ask: "100.06" }, dataset: "synthetic-test-fixture" });
+  expect((await call(`/market/${id}/history`, ops)).body.quotes).toHaveLength(1);
+
+  const incident = stream(ops, "monitor", message => message.incidents.some((entry: any) => entry.instrument_id === id && entry.reason === "stale_reference"));
+  await ingest(2, -1200);
+  await incident;
+  expect(await db.transaction(client => market.lockUsableQuote(client, id, quote.id))).toBeUndefined();
+  await ingest(3);
+  expect((await market.snapshot()).find(row => row.instrumentId === id)).toMatchObject({ status: "recovering", quote: null });
+  await ingest(4);
+  expect((await market.snapshot()).find(row => row.instrumentId === id).status).toBe("available");
+  // Let the active quote expire with no new messages.
+  await new Promise(resolve => setTimeout(resolve, 1050));
+  expect((await market.snapshot()).find(row => row.instrumentId === id)).toMatchObject({ status: "unavailable", quote: null });
+  await market.guard("sourced-replay");
+  expect((await market.admin()).incidents).toContainEqual(expect.objectContaining({ instrument_id: id, reason: "stale_feed" }));
+  await market.guard("sourced-replay", "feed_disconnected");
+  expect((await market.snapshot()).find(row => row.instrumentId === id)).toMatchObject({ status: "unavailable", quote: null });
+});

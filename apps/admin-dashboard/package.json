@@ -1,0 +1,19 @@
+{
+  "name": "@vexel/admin-dashboard",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --port 3103",
+    "start": "next start --port 3103",
+    "build": "next build"
+  },
+  "dependencies": {
+    "next": "^16.0.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "@vexel/ui": "workspace:*"
+  },
+  "devDependencies": {
+    "tailwindcss": "^4.1.0",
+    "@tailwindcss/postcss": "^4.1.0"
+  }
+}

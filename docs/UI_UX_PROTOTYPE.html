@@ -1,0 +1,916 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vexel Markets prototype</title><style>*{box-sizing:border-box}body{margin:0;background:#f2f5f8;color:#142239;font:15px/1.5 system-ui,Segoe UI,sans-serif;--muted:#53657a;--line:#dce4ed;--panel:#fff;--accent:#1759ca;--good:#087955;--bad:#a63f52}body.dark{background:#0a111d;color:#e5edf9;--muted:#9aabc1;--line:#26354a;--panel:#101c2d;--accent:#8cb5ff;--good:#63c7a8;--bad:#f08c9b}button,input,textarea,select{font:inherit}a{color:inherit;text-decoration:none}button,select,a{cursor:pointer}button,select{color:inherit}button:focus-visible,select:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #659cf5;outline-offset:3px}button{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:8px 12px}button:hover,a:hover{color:var(--accent)}button[aria-pressed=true],a[aria-current=page]{color:var(--accent);background:color-mix(in srgb,var(--accent) 11%,var(--panel));border-color:color-mix(in srgb,var(--accent) 32%,var(--line))}.primary{display:inline-block;background:#1658ca;color:white;border:1px solid #1658ca;border-radius:9px;padding:10px 16px;font-weight:650}.primary:hover{background:#1049ac;color:white}.secondary{display:inline-block;border:1px solid var(--line);border-radius:9px;padding:10px 16px;font-weight:650}.top{background:#101e34;color:#eef5ff;display:flex;gap:24px;align-items:center;justify-content:space-between;padding:14px max(20px,calc((100vw - 1500px)/2));flex-wrap:wrap}.brand{display:flex;align-items:center;gap:10px;font-weight:760;white-space:nowrap}.mark{display:grid;place-items:center;background:#3479ed;border-radius:10px;width:31px;height:31px;color:white;font-size:20px}.switch{display:flex;gap:5px;flex-wrap:wrap}.switch a{padding:6px 10px;border-radius:7px;font-size:13px}.switch a[aria-current]{background:#304864;color:white}.flag{color:#b8d3ff;font-size:12px;font-weight:680;letter-spacing:.04em}.shell{display:grid;grid-template-columns:213px minmax(0,1fr);max-width:1500px;margin:auto;min-height:calc(100vh - 65px)}aside{border-right:1px solid var(--line);padding:23px 14px;background:var(--panel)}aside a{display:block;padding:7px 9px;border:1px solid transparent;border-radius:7px;font-size:13px;margin:1px 0}aside h2{font-size:11px;letter-spacing:.09em;color:var(--muted);text-transform:uppercase;margin:19px 9px 5px}aside h2:first-child{margin-top:0}.workspace{min-width:0;padding:32px clamp(16px,3vw,45px) 50px}.website{max-width:1240px;margin:auto;padding:0 24px 65px}.public-nav{display:flex;gap:6px;flex-wrap:wrap;padding:14px 0}.public-nav a{border:1px solid transparent;border-radius:7px;padding:6px 9px;font-size:13px}.hero{display:grid;grid-template-columns:1.05fr 1fr;align-items:center;gap:32px;padding:clamp(26px,5vw,66px);background:radial-gradient(ellipse at 88% 12%,#214b86,#112745 50%,#101e34 82%);color:#f3f7fd;border-radius:22px;margin:7px 0 26px;overflow:hidden}.hero h1{font-size:clamp(36px,5.3vw,70px);letter-spacing:-.06em;line-height:1.02;margin:12px 0 17px}.hero p{color:#c3d2e7;max-width:44ch}.hero small{color:#a9c9ff}.hero-visual{background:#142743;border:1px solid #365279;border-radius:16px;padding:17px;color:#e5f0ff;box-shadow:0 16px 55px #09182a80;min-width:0}.hero-visual strong{font-size:24px}.lead{color:var(--muted);max-width:72ch;margin:6px 0 20px}h1,h2,h3,p{overflow-wrap:anywhere}h1{font-size:clamp(27px,3vw,42px);line-height:1.12;letter-spacing:-.04em;margin:0}h2{font-size:17px;margin:0 0 12px}h3{font-size:14px;margin:8px 0}.panel{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:17px;min-width:0}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:11px;margin:0 0 17px}.metric span{display:block;color:var(--muted);font-size:12px}.metric strong{display:block;font-size:clamp(16px,1.7vw,24px);font-variant-numeric:tabular-nums;margin-top:5px}.actions,.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.actions{margin:18px 0}.fine{font-size:12px;color:var(--muted)}.good{color:var(--good)}.bad{color:var(--bad)}.table-wrap{overflow:auto}table{border-collapse:collapse;width:100%;text-align:left;font-variant-numeric:tabular-nums}th,td{white-space:nowrap;padding:10px 11px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-size:11px;font-weight:680;letter-spacing:.045em;text-transform:uppercase}td{font-size:13px}tr:last-child td{border:0}.tag{display:inline-block;color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--panel));border-radius:20px;padding:3px 9px;font-size:11px;font-weight:650}.body-grid{display:grid;grid-template-columns:1.55fr 1fr;gap:14px}.form{max-width:535px}.form label,.ticket label{display:grid;gap:5px;margin:10px 0}.form input,.form textarea,.ticket input,.ticket select,.toolbar select{background:var(--panel);color:inherit;border:1px solid var(--line);border-radius:8px;padding:8px;min-width:0;width:100%}.toolbar select{width:auto}.notice{padding:9px 12px;border-left:3px solid var(--accent);background:color-mix(in srgb,var(--accent) 9%,var(--panel));margin:10px 0;font-size:13px}.trade{max-width:1560px;margin:auto;padding:18px clamp(12px,2vw,30px) 32px}.titlebar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px}.trade-grid{display:grid;grid-template-columns:minmax(180px,.9fr) minmax(340px,3fr) minmax(235px,1fr);gap:11px;margin-bottom:12px}.trade .panel{padding:13px}.pairs button{width:100%;text-align:left;margin:3px 0;display:flex;justify-content:space-between;gap:5px;font-size:12px}.quotes{display:flex;gap:12px;flex-wrap:wrap}.quotes strong{font-size:18px;font-variant-numeric:tabular-nums}.chart{width:100%;height:275px;display:block;touch-action:pan-y}.hero .chart{height:220px}.trade .toolbar button{padding:5px 8px;font-size:12px}.ticket button.side[aria-pressed=true].good{border-color:var(--good);color:var(--good)}.ticket button.side[aria-pressed=true].bad{border-color:var(--bad);color:var(--bad)}.blurb{margin-top:12px}.skip{position:absolute;left:12px;top:-80px;background:white;color:#102039;padding:12px;z-index:5}.skip:focus{top:12px}@media(max-width:1050px){.trade-grid{grid-template-columns:164px minmax(0,1fr)}.ticket{grid-column:1/-1}.ticket-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}}@media(max-width:720px){.shell,.hero,.body-grid,.trade-grid{grid-template-columns:minmax(0,1fr)}aside{border-right:0;border-bottom:1px solid var(--line);padding:9px 13px;display:flex;gap:8px;overflow:auto}aside section{display:flex;align-items:center;gap:3px;white-space:nowrap}aside section h2{margin:0 8px 0 0!important}.pairs .pair-list{display:flex;gap:4px;flex-wrap:wrap}.pairs button{width:auto}.hero{gap:15px}.top{gap:8px}.chart{height:230px}.workspace{padding-top:21px}}
+/* Visual design revision */
+body{background:#f7f8f6;color:#142620;--panel:#fff;--muted:#536661;--line:#dce5df;--accent:#087655;font-family:system-ui,Segoe UI,sans-serif}
+body.dark{background:#101a1b;color:#e8f0ec;--panel:#162425;--muted:#a6b9b3;--line:#334744;--accent:#a8e7cd}
+.top{background:#10251f;color:#f4faf6;padding:11px max(20px,calc((100vw - 1280px)/2));gap:14px}
+.mark{background:#b9efda;color:#12362b;border-radius:8px;transform:skew(-8deg);font-weight:850}
+.switch a[aria-current]{background:#28483d;color:#effaf5}.flag{color:#b9dbce}
+.primary{background:#087053;border-color:#087053;color:white;border-radius:8px}.primary:hover{background:#075b45;color:white}.dark .primary{background:#a9e7ce;border-color:#a9e7ce;color:#133a2d}
+.website{max-width:1280px}.site-head{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:17px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}.site-head nav,.site-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.site-head nav a,.site-head summary{font-size:14px;font-weight:650;padding:7px;cursor:pointer}.site-head details{position:relative}.site-head details>div{position:absolute;z-index:3;top:100%;left:0;min-width:212px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px;box-shadow:0 12px 24px #12372a1a}.site-head details a{display:block;white-space:nowrap}.site-footer{display:flex;gap:20px;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:36px;padding-top:18px;color:var(--muted);font-size:13px}
+.hero{margin:26px 0;background:#eaf3ed;color:#122b22;min-height:420px;padding:clamp(25px,5vw,65px);gap:38px;border:1px solid #dceae0;border-radius:17px}.hero h1{font-size:clamp(41px,5vw,70px);max-width:12ch;line-height:1.01}.hero p{color:#3b5850;font-size:17px}.hero small{color:#08694f;font-weight:700}.hero-visual{background:#152b27;border:1px solid #345249;box-shadow:0 17px 45px #16372b32;border-radius:13px}.hero .tag{background:#29473f;color:#c8f2de}
+.auth-layout{display:grid;grid-template-columns:1fr 1.05fr;max-width:1030px;margin:38px auto 0;background:#fff;border:1px solid var(--line);border-radius:18px;overflow:hidden}.auth-form{padding:clamp(24px,4vw,58px);min-width:0}.auth-form h1{font-size:clamp(32px,4vw,49px);margin-top:14px}.auth-form .form{border:0;padding:0;margin-top:22px}.auth-form .form h2{display:none}.auth-form input{padding:12px;background:#fbfcfb}.auth-form .form button{width:100%;margin:12px 0 0}.auth-alternates{display:flex;flex-wrap:wrap;gap:8px;margin-top:24px}.auth-visual{display:flex;flex-direction:column;justify-content:center;background:#e6f0e9;padding:clamp(22px,4vw,48px);min-width:0}.auth-visual h2{font-size:clamp(23px,3vw,36px);letter-spacing:-.04em;line-height:1.12}.auth-visual p{color:#405c53;margin:0 0 18px}.auth-visual canvas{height:152px}
+.shell{grid-template-columns:226px minmax(0,1fr);max-width:1530px}.workspace{padding-top:36px}aside{padding:20px 15px}aside h2{letter-spacing:.06em}aside a{padding:9px 11px;font-weight:570}h1{font-weight:740}.metric strong{font-weight:750}.metric{border-top:3px solid #c7e1d4}.dark .metric{border-top-color:#3d6b59}.panel{border-radius:11px}.trade-grid{gap:9px}.trade .panel{border-radius:8px}.trade .chart{height:320px}.trade .quotes{column-gap:18px}
+@media(max-width:1050px){.trade-grid{grid-template-columns:164px minmax(0,1fr)}}@media(max-width:720px){.auth-layout,.shell,.trade-grid{grid-template-columns:minmax(0,1fr)}.auth-layout{margin-top:18px}.site-head nav{gap:3px}.site-head{gap:9px}.auth-visual{padding-top:30px}.trade .chart{height:235px}.hero{margin-top:16px;gap:20px}}
+</style></head><body><a class="skip" href="#main" onclick="event.preventDefault();const main=document.querySelector('#main');main.tabIndex=-1;main.focus()">Skip to content</a><div id="prototype"></div><script>
+const screens={
+  "Website": {
+    "Home": [
+      "Practice trading forex",
+      "Explore currency pairs, read bid and ask quotes, and review an order with virtual funds.",
+      "Explore the terminal|Trading terminal,View account types|Account types",
+      [
+        "EUR/USD|Euro / US dollar|Illustrative fixture",
+        "GBP/USD|British pound / US dollar|Illustrative fixture",
+        "USD/JPY|US dollar / Japanese yen|Illustrative fixture"
+      ],
+      [
+        "Instrument",
+        "Description",
+        "Availability"
+      ]
+    ],
+    "About": [
+      "About Vexel Markets",
+      "An independent forex brokerage in development. Vexel Markets is the counterparty to customer trades and executes orders internally.",
+      "How trading works|Trading conditions",
+      [
+        "Pricing|External market references inform broker quotes",
+        "Execution|Orders are decided internally",
+        "Demo|Practice uses virtual funds"
+      ],
+      [
+        "Area",
+        "Operating model"
+      ]
+    ],
+    "Trading instruments": [
+      "Trading instruments",
+      "Browse an illustrative instrument catalog. The executable demo instrument is pending approval.",
+      "View trading conditions|Trading conditions",
+      [
+        "EUR/USD|Euro / US dollar|Proposed",
+        "GBP/USD|British pound / US dollar|Illustrative",
+        "USD/JPY|US dollar / Japanese yen|Illustrative"
+      ],
+      [
+        "Pair",
+        "Currencies",
+        "Status"
+      ]
+    ],
+    "Account types": [
+      "Account types",
+      "Explore the demo account and its virtual balance. Live account terms are pending approval.",
+      "Explore demo registration|Registration",
+      [
+        "Demo account|Virtual funds|Prototype",
+        "Live account|Terms pending approval|Unavailable"
+      ],
+      [
+        "Account",
+        "Funding",
+        "Status"
+      ]
+    ],
+    "Trading conditions": [
+      "Trading conditions",
+      "Review the information that will accompany each instrument and order.",
+      "View pricing information|Spreads and commissions",
+      [
+        "Execution|Instant internal execution|Design baseline",
+        "Contract sizes and sessions|Pending approval|Unavailable",
+        "Leverage and margin|Pending approval|Unavailable",
+        "Quote change policy|Pending approval|Unavailable"
+      ],
+      [
+        "Condition",
+        "Treatment",
+        "Status"
+      ]
+    ],
+    "Spreads and commissions": [
+      "Spreads and commissions",
+      "The broker manages quoted spreads. Approved fees and financing terms will appear here when available.",
+      "Browse instruments|Trading instruments",
+      [
+        "Spread policy|Pending approval",
+        "Commission schedule|Pending approval",
+        "Financing schedule|Pending approval"
+      ],
+      [
+        "Pricing item",
+        "Status"
+      ]
+    ],
+    "Deposits and withdrawals": [
+      "Deposits and withdrawals",
+      "The demo uses virtual funds. Real deposits and withdrawals are unavailable.",
+      "Explore demo funding|Client portal,Deposits",
+      [
+        "Demo credit|Virtual funds only|Preview available",
+        "Bank and payment providers|Pending approval|Unavailable"
+      ],
+      [
+        "Method",
+        "Treatment",
+        "Status"
+      ]
+    ],
+    "Legal documents": [
+      "Legal documents",
+      "Document inventory for review. Published agreements require professional and release approval.",
+      "Contact|Contact",
+      [
+        "Customer agreement|Draft pending",
+        "Execution and conflicts disclosure|Draft pending",
+        "Privacy notice|Draft pending",
+        "Risk disclosure|Draft pending",
+        "Complaints procedure|Draft pending"
+      ],
+      [
+        "Document",
+        "Status"
+      ]
+    ],
+    "Contact": [
+      "Contact",
+      "Preview the enquiry form. Messages are kept in this screen only.",
+      "View support preview|Client portal,Support",
+      null,
+      null,
+      [
+        "Email",
+        "Topic",
+        "Message"
+      ]
+    ],
+    "Registration": [
+      "Create a demo profile",
+      "Preview invited tester onboarding. Use fictional information only.",
+      "View sign-in preview|Login",
+      null,
+      null,
+      [
+        "Display name",
+        "Email",
+        "Invitation reference"
+      ]
+    ],
+    "Login": [
+      "Sign in",
+      "Preview the customer sign-in handoff. Use fictional information only.",
+      "Open demo portal|Client portal,Dashboard",
+      null,
+      null,
+      [
+        "Email"
+      ]
+    ]
+  },
+  "Client portal": {
+    "Dashboard": [
+      "Good morning, Alex",
+      "Demo account • Trading and cash activity at a glance.",
+      "Open trading terminal|Trading terminal",
+      null,
+      null
+    ],
+    "Trading accounts": [
+      "Trading accounts",
+      "Review your account currency, permissions and current status.",
+      "View account|Account overview",
+      [
+        [
+          "DM-1042",
+          "Demo trading",
+          "USD",
+          "Active"
+        ],
+        [
+          "DM-1088",
+          "Secondary example",
+          "USD",
+          "Restricted"
+        ]
+      ],
+      [
+        "Account",
+        "Name",
+        "Currency",
+        "Status"
+      ]
+    ],
+    "Account overview": [
+      "Account overview",
+      "DM-1042 · USD · Virtual funds",
+      "View transactions|Transaction history",
+      [
+        [
+          "Balance",
+          "USD 10,000.00"
+        ],
+        [
+          "Equity",
+          "USD 10,024.00"
+        ],
+        [
+          "Used margin",
+          "USD 400.00"
+        ],
+        [
+          "Free margin",
+          "USD 9,624.00"
+        ]
+      ],
+      [
+        "Metric",
+        "Simulated amount"
+      ]
+    ],
+    "Deposits": [
+      "Deposits",
+      "Review an illustrative virtual funding request. Real payments are unavailable.",
+      "View transactions|Transaction history",
+      null,
+      null,
+      [
+        "Trading account",
+        "Amount (virtual USD)"
+      ]
+    ],
+    "Withdrawals": [
+      "Withdrawals",
+      "Preview the request layout. Demo funds cannot be withdrawn.",
+      "View transactions|Transaction history",
+      null,
+      null,
+      [
+        "Trading account",
+        "Amount (virtual USD)"
+      ]
+    ],
+    "Transfers": [
+      "Transfers",
+      "Preview a transfer between eligible accounts. Transfers are outside the demo MVP.",
+      "View accounts|Trading accounts",
+      null,
+      null,
+      [
+        "Source account",
+        "Destination account",
+        "Amount (virtual USD)"
+      ]
+    ],
+    "Transaction history": [
+      "Transaction history",
+      "Committed entries would appear here with their posting references.",
+      "View account|Account overview",
+      [
+        [
+          "TX-0081",
+          "Virtual funding",
+          "DM-1042",
+          "+10,000.00 USD",
+          "Posted"
+        ],
+        [
+          "TX-0074",
+          "Virtual funding request",
+          "DM-1088",
+          "2,000.00 USD",
+          "Under review"
+        ]
+      ],
+      [
+        "Reference",
+        "Type",
+        "Account",
+        "Amount",
+        "Fixture status"
+      ]
+    ],
+    "Verification": [
+      "Verification",
+      "Fictional verification case. Use synthetic evidence in the demo.",
+      "View profile|Profile",
+      [
+        [
+          "Contact verification",
+          "Complete"
+        ],
+        [
+          "Identity review",
+          "Under review"
+        ],
+        [
+          "Eligibility decision",
+          "Pending"
+        ]
+      ],
+      [
+        "Step",
+        "Fixture status"
+      ]
+    ],
+    "Profile": [
+      "Profile",
+      "Review sample contact details and preferences.",
+      "Account security|Security",
+      null,
+      null,
+      [
+        "Display name",
+        "Email",
+        "Time zone"
+      ]
+    ],
+    "Security": [
+      "Security",
+      "Review multifactor authentication and active session controls.",
+      "View profile|Profile",
+      [
+        [
+          "Multifactor authentication",
+          "Enrollment preview"
+        ],
+        [
+          "Current browser",
+          "Active session"
+        ],
+        [
+          "Recovery options",
+          "Review required"
+        ]
+      ],
+      [
+        "Control",
+        "Fixture status"
+      ]
+    ],
+    "Support": [
+      "Support",
+      "Preview a request and reference an order or cash operation when applicable.",
+      "View transactions|Transaction history",
+      null,
+      null,
+      [
+        "Topic",
+        "Reference",
+        "Message"
+      ]
+    ]
+  },
+  "Trading terminal": {
+    "Order review": [],
+    "Open positions": [],
+    "Closed trades": [],
+    "Trade history": []
+  },
+  "Admin dashboard": {
+    "Overview": [
+      "Operations overview",
+      "Demo environment · Review market health, internal exposure and financial activity.",
+      "Open audit logs|Audit logs",
+      null,
+      null
+    ],
+    "Customers": [
+      "Customer management",
+      "Search synthetic customer records and ownership links.",
+      "Review verification|Verification",
+      [
+        [
+          "CU-031",
+          "Alex Morgan",
+          "Demo eligible",
+          "DM-1042"
+        ],
+        [
+          "CU-046",
+          "Sam Okafor",
+          "Review pending",
+          "—"
+        ]
+      ],
+      [
+        "Customer ID",
+        "Fixture identity",
+        "Eligibility",
+        "Account"
+      ]
+    ],
+    "Accounts": [
+      "Account management",
+      "Review trading permissions and effective engine state.",
+      "View orders|Orders",
+      [
+        [
+          "DM-1042",
+          "CU-031",
+          "USD",
+          "Active"
+        ],
+        [
+          "DM-1088",
+          "CU-031",
+          "USD",
+          "Restriction pending"
+        ]
+      ],
+      [
+        "Account",
+        "Owner",
+        "Currency",
+        "Engine status"
+      ]
+    ],
+    "Verification": [
+      "Verification management",
+      "Review synthetic case status without identity documents.",
+      "View customers|Customers",
+      [
+        [
+          "KYC-038",
+          "CU-046",
+          "Identity review",
+          "Under review"
+        ]
+      ],
+      [
+        "Case",
+        "Customer",
+        "Stage",
+        "Status"
+      ]
+    ],
+    "Deposits and withdrawals": [
+      "Deposits and withdrawals",
+      "Review request state, provider evidence and ledger posting separately. Demo data is virtual.",
+      "View reports|Reports",
+      [
+        [
+          "DP-0081",
+          "Virtual credit",
+          "DM-1042",
+          "+10,000 USD",
+          "Posted"
+        ],
+        [
+          "WD-0090",
+          "Withdrawal layout fixture",
+          "DM-1088",
+          "—",
+          "Unavailable in demo"
+        ]
+      ],
+      [
+        "Reference",
+        "Type",
+        "Account",
+        "Amount",
+        "Status"
+      ]
+    ],
+    "Trading activity": [
+      "Trading activity",
+      "Inspect trading events and their outcome references.",
+      "Inspect orders|Orders",
+      [
+        [
+          "09:41:02 UTC",
+          "Order updated",
+          "O-0724",
+          "Filled fixture"
+        ],
+        [
+          "09:45:11 UTC",
+          "Position valued",
+          "P-0198",
+          "Mark updated"
+        ]
+      ],
+      [
+        "Time",
+        "Event",
+        "Reference",
+        "Fixture status"
+      ]
+    ],
+    "Orders": [
+      "Orders",
+      "Trace the customer intent, quote and committed outcome.",
+      "View dealing entry|Internal dealing book",
+      [
+        [
+          "O-0724",
+          "DM-1042",
+          "Buy",
+          "Q-0142",
+          "E-0071",
+          "Filled fixture"
+        ],
+        [
+          "O-0728",
+          "DM-1042",
+          "Sell",
+          "Q-0138",
+          "—",
+          "Stale quote rejection"
+        ]
+      ],
+      [
+        "Order",
+        "Account",
+        "Side",
+        "Requested quote",
+        "Execution",
+        "Fixture outcome"
+      ]
+    ],
+    "Positions": [
+      "Positions",
+      "Inspect account ownership, open size and valuation freshness.",
+      "View exposure|Exposure",
+      [
+        [
+          "P-0198",
+          "DM-1042",
+          "EUR/USD",
+          "20,000 EUR",
+          "Open",
+          "09:45 UTC"
+        ]
+      ],
+      [
+        "Position",
+        "Account",
+        "Pair",
+        "Size",
+        "State",
+        "Marked at"
+      ]
+    ],
+    "Pricing": [
+      "Pricing management",
+      "Compare external reference inputs with a broker quote fixture.",
+      "Review spread policies|Spreads",
+      [
+        [
+          "REF-0311",
+          "Q-0142",
+          "EUR/USD",
+          "1.08419 / 1.08423",
+          "Review fixture"
+        ]
+      ],
+      [
+        "Reference input",
+        "Broker quote",
+        "Pair",
+        "Bid / ask",
+        "Status"
+      ]
+    ],
+    "Spreads": [
+      "Spread management",
+      "Preview policy scope, version and approval state. Parameter values are pending approval.",
+      "View pricing|Pricing",
+      [
+        [
+          "SP-DRAFT",
+          "EUR/USD",
+          "Draft",
+          "Awaiting Dealing and Risk"
+        ]
+      ],
+      [
+        "Version",
+        "Scope",
+        "Stage",
+        "Approval"
+      ]
+    ],
+    "Market data": [
+      "Market-data monitoring",
+      "Review provenance, sequence status and the clock used for quote freshness.",
+      "View pricing|Pricing",
+      [
+        [
+          "Fixture stream",
+          "EUR/USD",
+          "Prior frame available",
+          "Synthetic preview only"
+        ]
+      ],
+      [
+        "Source",
+        "Instrument",
+        "Sequence state",
+        "Data type"
+      ]
+    ],
+    "Internal dealing book": [
+      "Internal dealing book",
+      "The broker-side record mirrors customer fills and retains internal exposure.",
+      "View exposure|Exposure",
+      [
+        [
+          "DB-0071",
+          "E-0071",
+          "Q-0142",
+          "EUR/USD",
+          "−20,000 EUR"
+        ]
+      ],
+      [
+        "Dealing entry",
+        "Execution",
+        "Used quote",
+        "Pair",
+        "Broker quantity"
+      ]
+    ],
+    "Exposure": [
+      "Exposure monitoring",
+      "Display gross and net position sizes as of the last marked snapshot.",
+      "View dealing P&L|Dealing P&L",
+      [
+        [
+          "EUR/USD",
+          "20,000 EUR",
+          "−20,000 EUR",
+          "09:45 UTC"
+        ]
+      ],
+      [
+        "Pair",
+        "Gross",
+        "Net broker quantity",
+        "As of"
+      ]
+    ],
+    "Dealing P&L": [
+      "Broker dealing P&L",
+      "Broker-side marks and realized results are tracked separately from customer balances.",
+      "View dealing book|Internal dealing book",
+      [
+        [
+          "EUR/USD",
+          "0.00 USD",
+          "−24.00 USD",
+          "09:45 UTC"
+        ]
+      ],
+      [
+        "Pair",
+        "Realized",
+        "Unrealized",
+        "As of"
+      ]
+    ],
+    "Risk": [
+      "Risk management",
+      "Review exposure controls, valuation status and pending restrictions.",
+      "Review exposure|Exposure",
+      [
+        [
+          "Account eligibility",
+          "DM-1042",
+          "Active"
+        ],
+        [
+          "Exposure limits",
+          "EUR/USD",
+          "Pending policy approval"
+        ],
+        [
+          "Trade restriction",
+          "DM-1088",
+          "Awaiting engine commitment"
+        ]
+      ],
+      [
+        "Control",
+        "Scope",
+        "Status"
+      ]
+    ],
+    "Reports": [
+      "Reports",
+      "Review ledger reconciliation cutoffs, totals and disposition.",
+      "View audit logs|Audit logs",
+      [
+        [
+          "REC-010",
+          "09:45 UTC",
+          "Customer book",
+          "Balanced fixture"
+        ],
+        [
+          "REC-011",
+          "09:45 UTC",
+          "Broker book",
+          "Review pending"
+        ]
+      ],
+      [
+        "Report",
+        "Cutoff",
+        "Scope",
+        "Fixture outcome"
+      ]
+    ],
+    "Audit logs": [
+      "Audit logs",
+      "Link actor, quote, execution and policy evidence by correlation ID.",
+      "View order record|Orders",
+      [
+        [
+          "AUD-1130",
+          "09:41:02 UTC",
+          "engine-demo",
+          "Order evaluated",
+          "COR-0724"
+        ],
+        [
+          "AUD-1131",
+          "09:41:02 UTC",
+          "engine-demo",
+          "Execution committed fixture",
+          "COR-0724"
+        ]
+      ],
+      [
+        "Event",
+        "Time",
+        "Actor",
+        "Action",
+        "Correlation"
+      ]
+    ],
+    "Staff permissions": [
+      "Staff permissions",
+      "Review scoped grants and designated approval roles.",
+      "View audit logs|Audit logs",
+      [
+        [
+          "Support",
+          "Customer support records",
+          "Read"
+        ],
+        [
+          "Dealing",
+          "Pricing proposals",
+          "Propose"
+        ],
+        [
+          "Risk",
+          "Risk policies",
+          "Approve within scope"
+        ],
+        [
+          "Audit",
+          "Audit evidence",
+          "Restricted read"
+        ]
+      ],
+      [
+        "Role",
+        "Scope",
+        "Permission"
+      ]
+    ]
+  }
+};
+const apps=Object.keys(screens);
+const groups={
+ "Client portal":{"Overview":["Dashboard","Trading accounts","Account overview"],"Funds":["Deposits","Withdrawals","Transfers","Transaction history"],"My profile":["Verification","Profile","Security","Support"]},
+ "Admin dashboard":{"Operations":["Overview","Customers","Accounts","Verification","Deposits and withdrawals"],"Trading and dealing":["Trading activity","Orders","Positions","Pricing","Spreads","Market data","Internal dealing book","Exposure","Dealing P&L","Risk"],"Governance":["Reports","Audit logs","Staff permissions"]}
+};
+const appRoot=document.querySelector("#prototype");
+const esc=value=>String(value).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const route=(app,page)=>"#"+encodeURIComponent(app)+"/"+encodeURIComponent(page||Object.keys(screens[app])[0]);
+const link=(app,page,label,style="",current=false)=>'<a class="'+style+'" href="'+route(app,page)+'"'+(current?' aria-current="page"':'')+'>'+esc(label||page||app)+'</a>';
+const table=(headers,rows)=>'<div class="table-wrap" tabindex="0" role="region" aria-label="'+esc(headers.join(", "))+'"><table><thead><tr>'+headers.map(x=>'<th scope="col">'+esc(x)+'</th>').join("")+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+(Array.isArray(row)?row:row.split("|")).map(x=>'<td>'+esc(x)+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>';
+const panel=(heading,content)=>'<section class="panel"><h2>'+esc(heading)+'</h2>'+content+'</section>';
+const accountMetrics=[["Balance","USD 10,000.00"],["Equity","USD 10,024.00"],["Used margin","USD 400.00"],["Free margin","USD 9,624.00"],["Margin level","2,506.00%"]];
+const metrics=values=>'<div class="metrics">'+values.map(([label,value])=>'<div class="panel metric"><span>'+esc(label)+'</span><strong>'+esc(value)+'</strong></div>').join("")+'</div>';
+const fixtures={"EUR/USD":["1.08419","1.08423","+0.18%"],"GBP/USD":["1.27104","1.27110","−0.12%"],"USD/JPY":["153.427","153.435","+0.24%"]};
+let pair="EUR/USD",frame="15m",overlay=false,drawing=false,drawPoints=[],side="Buy",kind="Market",quoteState="Sample quote";
+function actions(items,app){return items.split(",").map((item,i)=>{const [label,destination]=item.split("|");return link(screens[destination]?destination:app,screens[destination]?null:destination,label,i?"secondary":"primary");}).join(" ")}
+function form(fields){
+ return '<form class="panel form"><h2>Preview form</h2>'+fields.map(x=>'<label>'+esc(x)+(x==="Message"?'<textarea rows="4"></textarea>':'<input autocomplete="off" placeholder="'+(x.includes("Email")?"tester@example.test":"")+'">')+'</label>').join("")+'<button class="primary">Review input</button><p class="fine" aria-live="polite">Preview only. Use fictional information.</p></form>';
+}
+function standard(app,page){
+ const [title,description,cta,rows,headers,fields]=screens[app][page];
+ const intro='<h1>'+esc(title)+'</h1><p class="lead">'+esc(description)+'</p>';
+ const buttons='<div class="actions">'+actions(cta,app)+'</div>';
+ const data=rows?panel(headers[0]==="Metric"?"Account snapshot":" "+title,table(headers,rows)):"";
+ if(app==="Website"){
+  const menu=(label,pages)=>'<details><summary>'+label+'</summary><div>'+pages.map(x=>link(app,x,x,"",x===page)).join("")+'</div></details>';
+  const nav='<div class="site-head"><nav aria-label="Website">'+link(app,"Home","Home","",page==="Home")+menu("Markets",["Trading instruments","Trading conditions","Spreads and commissions"])+menu("Accounts",["Account types","Deposits and withdrawals"])+menu("Company",["About","Legal documents","Contact"])+'</nav><div class="site-actions">'+link(app,"Login","Sign in","secondary",page==="Login")+link(app,"Registration","Explore demo","primary",page==="Registration")+'</div></div>';
+  if(page==="Login"||page==="Registration"){
+   const login=page==="Login";
+   return '<main id="main" class="website">'+nav+'<section class="auth-layout"><div class="auth-form"><span class="tag">Demo access</span>'+intro+form(fields)+'<div class="auth-alternates">'+link(app,login?"Registration":"Login",login?"Explore registration":"Back to sign in","secondary")+(login?link("Client portal","Dashboard","Preview portal","secondary"):"")+'</div></div><div class="auth-visual"><h2>Explore forex with virtual funds</h2><p>Practice reviewing a quote and an order in the browser terminal.</p><div class="hero-visual"><div class="titlebar"><strong>EUR/USD</strong><span class="tag">Synthetic chart</span></div><canvas class="chart" data-chart="hero" role="img" aria-label="Illustrative EUR/USD candlestick chart"></canvas></div></div></section></main>';
+  }
+  if(page==="Home") return '<main id="main" class="website">'+nav+'<section class="hero"><div><small>Forex trading demo</small>'+intro+buttons+'</div><div class="hero-visual"><div class="titlebar"><strong>EUR/USD</strong><span class="tag">Synthetic chart</span></div><canvas class="chart" data-chart="hero" role="img" aria-label="Illustrative EUR/USD candlestick chart"></canvas></div></section>'+panel("Explore currency pairs",table(headers,rows))+'</main>';
+  return '<main id="main" class="website">'+nav+'<div class="workspace">'+intro+buttons+data+(fields?form(fields):"")+'</div></main>';
+ }
+ const nav=Object.entries(groups[app]).map(([group,pages])=>'<section><h2>'+esc(group)+'</h2>'+pages.map(x=>link(app,x,x,"",x===page)).join("")+'</section>').join("");
+ let content=data+(fields?form(fields):"");
+ if(page==="Dashboard"){
+  content=metrics(accountMetrics.slice(0,4))+'<div class="body-grid">'+panel("Recent transactions",table(screens[app]["Transaction history"][4],screens[app]["Transaction history"][3]))+panel("Account status",'<span class="tag">DM-1042 · Active</span><p>Synthetic verification in review.</p>'+link(app,"Verification","Review verification","secondary"))+'</div>';
+ }
+ if(app==="Admin dashboard"&&page==="Overview"){
+  content=metrics([["Quote source","Synthetic fixture"],["Open broker exposure","−20,000 EUR"],["Dealing P&L","−24.00 USD"],["Reconciliation","1 review pending"]])+'<div class="body-grid">'+panel("Recent trade activity",table(screens[app]["Trading activity"][4],screens[app]["Trading activity"][3]))+panel("Review queue",'<p>Spread configuration awaiting approval.</p>'+link(app,"Spreads","Review spread policies","secondary")+'<p>Broker book reconciliation pending.</p>'+link(app,"Reports","Open reports","secondary"))+'</div>';
+ }
+ return '<div class="shell"><aside aria-label="'+app+' navigation">'+nav+'</aside><main id="main" class="workspace">'+intro+buttons+content+'</main></div>';
+}
+const pressed=(name,value,active,extra="")=>'<button type="button" data-'+name+'="'+esc(value)+'" aria-pressed="'+active+'" class="'+extra+'">'+esc(value)+'</button>';
+function terminal(page){
+ const [bid,ask,change]=fixtures[pair];
+ const active=quoteState==="Sample quote";
+ const history={
+ "Open positions":[["Position","Pair","Side","Units","Entry","Mark","Floating P&L","Protection"],[["P-0198","EUR/USD","Buy","20,000 EUR","1.08300","1.08420","+24.00 USD","Unavailable in MVP"]]],
+ "Closed trades":[["Position","Pair","Side","Closed at","Realized P&L"],[["P-0182","EUR/USD","Sell","09:12 UTC","+12.50 USD"]]],
+ "Trade history":[["Order","Requested quote","Used quote","Execution","Fixture outcome"],[["O-0724","Q-0142","Q-0142","E-0071","Filled fixture"],["O-0728","Q-0138","—","—","Rejected · stale quote"]]]
+ };
+ const currentTable=history[page]||history["Open positions"];
+ return '<main id="main" class="trade"><div class="titlebar"><h1>Trading terminal</h1><span class="tag">Demo account DM-1042 · USD</span></div>'+metrics(accountMetrics)+
+ '<div class="trade-grid"><section class="panel pairs"><h2>Market watch</h2><div class="pair-list">'+Object.entries(fixtures).map(([symbol,record])=>'<button type="button" data-pair="'+symbol+'" aria-pressed="'+(pair===symbol)+'"><strong>'+symbol+'</strong><span class="'+(record[2].startsWith("+")?"good":"bad")+'">'+record[2]+'</span></button>').join("")+'</div><p class="fine">Illustrative instruments only.</p></section>'+
+ '<section class="panel"><div class="titlebar"><strong>'+pair+'</strong><div class="quotes"><span>Bid <strong>'+bid+'</strong></span><span>Ask <strong>'+ask+'</strong></span></div></div><p class="fine">Synthetic quote fixture · 09:45 UTC · '+(active?'Sample quote':esc(quoteState))+'</p><div class="toolbar" aria-label="Chart controls">'+["1m","5m","15m","1h","4h","1D"].map(x=>pressed("frame",x,frame===x)).join("")+pressed("overlay","Moving average",overlay)+pressed("draw","Draw trendline",drawing)+'<button type="button" data-clear>Clear drawing</button></div><canvas class="chart" data-chart="terminal" role="img" aria-label="'+pair+' illustrative candlestick chart at '+frame+' timeframe"></canvas><p class="fine" data-chart-info aria-live="polite">'+(drawing?'Select two points on the chart or use the keyboard drawing control.':'Hover over the chart to inspect a candle.')+'</p>'+(drawing?'<button type="button" data-keydraw>Place sample trendline</button>':'')+'</section>'+
+ '<section class="panel ticket"><h2>Order ticket</h2><div class="toolbar">'+pressed("side","Sell",side==="Sell","side bad")+pressed("side","Buy",side==="Buy","side good")+'</div><div class="ticket-fields"><label>Order type<select data-kind><option>Market</option><option'+(kind==="Pending"?" selected":"")+'>Pending</option></select></label><label>Quantity (base units)<input data-qty type="number" min="1" placeholder="Enter quantity"></label>'+(kind==="Pending"?'<label>Trigger price<input inputmode="decimal" placeholder="Policy pending" disabled></label>':'')+'<label>Stop-loss<input placeholder="Outside demo MVP" disabled></label><label>Take-profit<input placeholder="Outside demo MVP" disabled></label><label>Quote state<select data-quote>'+["Sample quote","Stale quote","Feed unavailable","Live unavailable"].map(x=>'<option'+(x===quoteState?" selected":"")+'>'+x+'</option>').join("")+'</select></label></div><button class="primary" type="button" data-review>Review '+side.toLowerCase()+'</button><p class="notice" data-order aria-live="polite">'+(kind==="Pending"?"Pending order setup requires approved rules.":active?"Review only · no order is sent.":"Order review blocked · "+esc(quoteState)+".")+'</p></section></div>'+
+ '<section class="panel"><nav class="toolbar" aria-label="Trading records">'+Object.keys(screens["Trading terminal"]).map(x=>link("Trading terminal",x,x,"secondary",x===page)).join("")+'</nav><div class="blurb">'+table(...currentTable)+'</div></section></main>';
+}
+function render(){
+ const parts=location.hash.slice(1).split("/");let app,page;
+ try{[app,page]=parts.map(decodeURIComponent)}catch{}
+ if(!Object.hasOwn(screens,app)) app=apps[0];
+ if(!Object.hasOwn(screens[app],page)) page=Object.keys(screens[app])[0];
+ const qty=appRoot.querySelector("[data-qty]")?.value;
+ document.body.classList.toggle("dark",app==="Trading terminal");
+ document.title=page+" · Vexel Markets prototype";
+ appRoot.innerHTML='<header class="top"><div class="brand"><span aria-hidden="true" class="mark">V</span>Vexel Markets</div><nav class="switch" aria-label="Application preview">'+apps.map(x=>link(x,null,x,"",x===app)).join("")+'</nav><span class="flag">PROTOTYPE · SIMULATED DATA</span></header>'+(app==="Trading terminal"?terminal(page):standard(app,page));
+ if(qty&&app==="Trading terminal")appRoot.querySelector("[data-qty]").value=qty;
+ paint();
+}
+function candles(key,resolution){
+ const seed=Object.keys(fixtures).indexOf(key)*17+["1m","5m","15m","1h","4h","1D"].indexOf(resolution)*9;
+ return Array.from({length:42},(_,i)=>{
+  const drift=n=>36+n*.57+Math.sin((n+seed)*.31)*6+Math.sin((n+seed)*.8)*2;
+  const open=drift(i),close=drift(i+1)+(Math.sin(i*2.4+seed))*2;
+  return {open,close,high:Math.max(open,close)+1+i%3,low:Math.min(open,close)-1-i%2};
+ });
+}
+function paint(){
+ document.querySelectorAll("canvas[data-chart]").forEach(canvas=>{
+  const hero=canvas.dataset.chart==="hero", rect=canvas.getBoundingClientRect(), w=rect.width,h=rect.height;
+  if(w<1||h<1)return;
+  const scale=window.devicePixelRatio||1; canvas.width=Math.round(w*scale);canvas.height=Math.round(h*scale);
+  const ctx=canvas.getContext("2d");ctx.scale(scale,scale);
+  const ticker=hero?"EUR/USD":pair, bars=candles(ticker,hero?"15m":frame), right=hero?12:64, plotW=w-right-8;
+  const min=Math.min(...bars.map(x=>x.low))-3,max=Math.max(...bars.map(x=>x.high))+3;
+  const y=v=>15+(max-v)/(max-min)*(h-43),dx=plotW/bars.length;
+  const anchor=Number(fixtures[ticker][0]), precision=ticker.endsWith("JPY")?3:5;
+  const asPrice=v=>(anchor+(v-bars.at(-1).close)*(precision===3?.025:.00025)).toFixed(precision);
+  ctx.font="11px system-ui";
+  for(let i=0;i<6;i++){
+   const value=max-i*(max-min)/5,line=y(value);ctx.strokeStyle="#314a43";ctx.beginPath();ctx.moveTo(7,line);ctx.lineTo(w-right,line);ctx.stroke();
+   if(!hero){ctx.fillStyle="#9aabc1";ctx.fillText(asPrice(value),w-right+5,line+4);}
+  }
+  bars.forEach((bar,i)=>{
+   const x=8+(i+.5)*dx;ctx.strokeStyle=ctx.fillStyle=bar.close>=bar.open?"#63c7a8":"#e17a8c";
+   ctx.beginPath();ctx.moveTo(x,y(bar.high));ctx.lineTo(x,y(bar.low));ctx.stroke();
+   ctx.fillRect(x-dx*.29,Math.min(y(bar.open),y(bar.close)),dx*.58,Math.max(2,Math.abs(y(bar.open)-y(bar.close))));
+  });
+  ctx.fillStyle="#9aabc1";["08:00","09:00","10:00","11:00"].forEach((t,i)=>ctx.fillText(t,10+i*plotW/4,h-8));
+  if(!hero&&overlay){
+   ctx.strokeStyle="#8cb5ff";ctx.beginPath();bars.forEach((_,i)=>{const sample=bars.slice(Math.max(0,i-6),i+1);const avg=sample.reduce((s,b)=>s+b.close,0)/sample.length;const x=8+(i+.5)*dx;i?ctx.lineTo(x,y(avg)):ctx.moveTo(x,y(avg));});ctx.stroke();
+  }
+  if(!hero&&drawPoints.length){
+   ctx.strokeStyle=ctx.fillStyle="#e8bf79";ctx.lineWidth=2;ctx.beginPath();drawPoints.forEach(([x,ny],i)=>i?ctx.lineTo(x*w,ny*h):ctx.moveTo(x*w,ny*h));ctx.stroke();drawPoints.forEach(([x,ny])=>ctx.fillRect(x*w-2,ny*h-2,4,4));
+  }
+  if(!hero)canvas.onpointermove=e=>{if(drawing)return;const bar=bars[Math.max(0,Math.min(bars.length-1,Math.floor((e.offsetX-8)/dx)))];document.querySelector("[data-chart-info]").textContent="O "+asPrice(bar.open)+"  H "+asPrice(bar.high)+"  L "+asPrice(bar.low)+"  C "+asPrice(bar.close)+" · synthetic";};
+ });
+}
+appRoot.addEventListener("submit",e=>{e.preventDefault();e.target.querySelector("[aria-live]").textContent="Preview reviewed. No information was saved or sent.";});
+appRoot.addEventListener("change",e=>{if(e.target.matches("[data-kind]")){kind=e.target.value;render()}if(e.target.matches("[data-quote]")){quoteState=e.target.value;render()}});
+appRoot.addEventListener("click",e=>{
+ const b=e.target.closest("button");
+ if(e.target.matches('canvas[data-chart="terminal"]')&&drawing){const box=e.target.getBoundingClientRect();if(drawPoints.length===2)drawPoints=[];drawPoints.push([e.offsetX/box.width,e.offsetY/box.height]);if(drawPoints.length===2)drawing=false;render();return;}
+ if(!b)return;
+ if(b.matches("[data-review]")){
+  const quantity=appRoot.querySelector("[data-qty]").value;
+  appRoot.querySelector("[data-order]").textContent=kind==="Pending"?"Pending orders are unavailable in the demo MVP.":quoteState!=="Sample quote"?"Review blocked · "+quoteState+".":Number(quantity)<=0?"Enter a positive quantity to review.":side+" "+quantity+" "+pair.split("/")[0]+" at the illustrative "+(side==="Buy"?"ask "+fixtures[pair][1]:"bid "+fixtures[pair][0])+". Review only. No order sent.";
+  return;
+ }
+ if(b.dataset.pair){pair=b.dataset.pair;drawPoints=[];}else if(b.dataset.frame){frame=b.dataset.frame;drawPoints=[];}else if(b.dataset.side){side=b.dataset.side;}else if(b.hasAttribute("data-overlay")){overlay=!overlay;}else if(b.hasAttribute("data-draw")){drawing=!drawing;}else if(b.hasAttribute("data-clear")){drawPoints=[];drawing=false;}else if(b.hasAttribute("data-keydraw")){drawPoints=[[.22,.72],[.69,.30]];drawing=false;}else return;
+ const selector=b.getAttributeNames().find(x=>x.startsWith("data-"));
+ const value=b.getAttribute(selector);render();
+ const matched=[...appRoot.querySelectorAll("["+selector+"]")].find(x=>x.getAttribute(selector)===value);
+ (matched||appRoot.querySelector("[data-draw]"))?.focus();
+});
+window.addEventListener("hashchange",()=>{render();window.scrollTo(0,0);});
+window.addEventListener("resize",paint);
+render();
+</script></body></html>

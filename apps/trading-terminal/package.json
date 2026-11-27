@@ -1,0 +1,21 @@
+{
+  "name": "@vexel/trading-terminal",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --port 3102",
+    "start": "next start --port 3102",
+    "build": "next build"
+  },
+  "dependencies": {
+    "next": "^16.0.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "@vexel/ui": "workspace:*",
+    "@vexel/contracts": "workspace:*",
+    "lightweight-charts": "^5.0.9"
+  },
+  "devDependencies": {
+    "tailwindcss": "^4.1.0",
+    "@tailwindcss/postcss": "^4.1.0"
+  }
+}

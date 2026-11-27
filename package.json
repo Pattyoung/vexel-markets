@@ -1,0 +1,30 @@
+{
+  "name": "vexel-markets",
+  "private": true,
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "scripts": {
+    "build": "pnpm -r --workspace-concurrency=1 build",
+    "test": "jest --runInBand",
+    "test:e2e": "playwright test",
+    "dev:website": "pnpm --filter @vexel/website dev",
+    "dev:portal": "pnpm --filter @vexel/client-portal dev",
+    "dev:terminal": "pnpm --filter @vexel/trading-terminal dev",
+    "dev:admin": "pnpm --filter @vexel/admin-dashboard dev"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.51.1",
+    "@testing-library/react": "^16.3.0",
+    "@testing-library/jest-dom": "6.9.1",
+    "@types/jest": "^29.5.14",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "jest": "^29.7.0",
+    "jest-environment-jsdom": "^29.7.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "typescript": "^5.9.3"
+  }
+}

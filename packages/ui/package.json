@@ -1,0 +1,18 @@
+{
+  "name": "@vexel/ui",
+  "private": true,
+  "exports": {
+    ".": "./index.ts",
+    "./styles.css": "./styles.css", "./preview-form": "./preview-form.tsx", "./screen-content": "./screen-content.tsx"
+  },
+  "dependencies": {
+    "@radix-ui/react-slot": "^1.2.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "tailwind-merge": "^3.3.1"
+  },
+  "peerDependencies": {
+    "react": "^19",
+    "react-dom": "^19"
+  }
+}

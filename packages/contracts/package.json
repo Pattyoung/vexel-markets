@@ -1,0 +1,7 @@
+{
+  "name": "@vexel/contracts",
+  "private": true,
+  "exports": {
+    ".": "./demo-trading.ts"
+  }
+}

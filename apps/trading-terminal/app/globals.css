@@ -1,0 +1,8 @@
+@import "tailwindcss";
+@import "@vexel/ui/styles.css";
+@source "../../../packages/ui";
+
+.trading-grid{display:grid;grid-template-columns:minmax(150px,.8fr) minmax(300px,3fr) minmax(240px,1.25fr);gap:.75rem}
+.ticket-heading,.quote-values{display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap}.quote-values strong{font-size:1.15rem;font-variant-numeric:tabular-nums}.watch-list{display:grid;gap:.35rem}.watch-list button{justify-content:space-between;gap:.4rem}.chart-tools{margin:.7rem 0}.chart-tools .action{font-size:.82rem;min-height:2rem;padding:.2rem .5rem}.price-chart{margin:.45rem 0;height:350px;width:100%}.protection-fields{display:grid;grid-template-columns:1fr 1fr;gap:.55rem}.terminal-main h1{font-size:clamp(1.8rem,3vw,2.8rem)}
+@media(max-width:1050px){.trading-grid{grid-template-columns:minmax(135px,.7fr) minmax(0,3fr)}.trading-grid>.panel:last-child{grid-column:1/-1}}@media(max-width:650px){.trading-grid{grid-template-columns:minmax(0,1fr)}.watch-list{display:flex;flex-wrap:wrap}.price-chart{height:260px}}
+

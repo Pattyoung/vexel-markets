@@ -13,10 +13,37 @@ jest.setTimeout(60_000);
 let app: INestApplication;
 let db: Database;
 let base: string;
+let executionFixture = false;
+const contractVersion = randomUUID();
+const policyVersion = randomUUID();
+const entitlementVersion = randomUUID();
 const sockets: WebSocket[] = [];
 
 beforeAll(async () => {
-  app = await createApp();
+  app = await createApp({
+    async evaluate(client, request, position) {
+      if (!executionFixture) return undefined;
+      const { rows: [state] } = await client.query(`
+        SELECT b.balance::numeric-t.used_margin >= 50 AS has_margin
+        FROM vexel.account_balances b JOIN vexel.trade_account_totals t USING (account_id) WHERE b.account_id=$1`,
+      [request.account]);
+      if (!position && (!state.has_margin || request.lots !== "0.1")) return "risk_rejected";
+      // Fixture policy only: size is 100 units per lot, entry is the replay ask.
+      const { rows: [economics] } = await client.query(`
+        SELECT abs(CASE WHEN $1::numeric=0 THEN $2::numeric ELSE abs($1::numeric)-$2::numeric END)*500 AS margin,
+          round(CASE WHEN $1::numeric=0 THEN 0 ELSE ($3::numeric-100.06)*$2::numeric*100 END,2) AS pnl`,
+      [position?.remaining_lots ?? "0", request.lots, request.price]);
+      return {
+        contractVersion, policyVersion, entitlementVersion,
+        remainingMargin: economics.margin,
+        realizedPnl: economics.pnl,
+        postings: position ? {
+          customer: { debit: "virtual_liability", credit: "fixture_trade_offset" },
+          broker: { debit: "fixture_trade_offset", credit: "fixture_dealing_pnl" },
+        } : undefined,
+      };
+    },
+  });
   db = app.get(Database);
   await migrate(db.pool);
   await app.listen(0, "127.0.0.1");
@@ -181,4 +208,57 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   expect((await market.admin()).incidents).toContainEqual(expect.objectContaining({ instrument_id: id, reason: "stale_feed" }));
   await market.guard("sourced-replay", "feed_disconnected");
   expect((await market.snapshot()).find(row => row.instrumentId === id)).toMatchObject({ status: "unavailable", quote: null });
+
+  await ingest(5);
+  await ingest(6);
+  const fresh = (await market.snapshot()).find(row => row.instrumentId === id)?.quote;
+  expect(fresh).toBeTruthy();
+  const funded = await call(`/accounts/${account}/deposits`, token, { currency: "USD", amount: "50" }, randomUUID());
+  expect(funded.status).toBe(201);
+  executionFixture = true;
+  const open = { ...order, quoteId: fresh!.id };
+  const filledKey = randomUUID();
+  const bookFailure = jest.spyOn(book, "record").mockRejectedValueOnce(new Error("Injected dealing failure"));
+  try {
+    expect((await call(path, token, open, filledKey)).status).toBe(500);
+  } finally { bookFailure.mockRestore(); }
+  expect((await call(`/accounts/${account}/order-requests/${filledKey}`, token)).status).toBe(404);
+  expect((await call(path, token, { ...open, requestedPrice: "100.05" }, randomUUID())).body.reason)
+    .toBe("requested_price_unavailable");
+
+  const competingKey = randomUUID();
+  const [fill, same, competing] = await Promise.all([
+    call(path, token, open, filledKey), call(path, token, open, filledKey),
+    call(path, token, open, competingKey),
+  ]);
+  const accepted = [fill, competing].find(response => response.body.status === "filled")!;
+  const declined = [fill, competing].find(response => response.body.reason === "risk_rejected")!;
+  expect(fill.body).toEqual(same.body);
+  expect(accepted.body).toMatchObject({ status: "filled", executedPrice: "100.06", quoteId: fresh!.id });
+  const acceptedKey = accepted === fill ? filledKey : competingKey;
+  expect((await call(path, token, open, acceptedKey)).body).toEqual(accepted.body);
+  expect(accepted.body.executionId).toEqual(expect.any(String));
+  expect(declined.body.executionId).toBeNull();
+  const positionId = accepted.body.positionId;
+  const { rows: [openState] } = await db.pool.query(
+    "SELECT trim_scale(used_margin)::text AS margin FROM vexel.trade_account_totals WHERE account_id=$1", [account]);
+  expect(openState.margin).toBe("50");
+  const sell = { ...open, positionId, side: "sell", requestedPrice: "100.03" };
+  const partial = await call(path, token, { ...sell, lots: "0.04" }, randomUUID());
+  expect(partial.body).toMatchObject({ status: "filled", positionId, executedPrice: "100.03" });
+  const closed = await call(path, token, { ...sell, lots: "0.06" }, randomUUID());
+  expect(closed.body).toMatchObject({ status: "filled", positionId, executedPrice: "100.03" });
+  const { rows: [totals] } = await db.pool.query(`
+    SELECT b.balance::text,t.realized_pnl::text,trim_scale(t.used_margin)::text AS used_margin
+    FROM vexel.account_balances b JOIN vexel.trade_account_totals t USING (account_id) WHERE account_id=$1`, [account]);
+  expect(totals).toMatchObject({ balance: "49.70", realized_pnl: "-0.30", used_margin: "0" });
+  const { rows: [bundle] } = await db.pool.query(`
+    SELECT count(DISTINCT f.id)::int AS fills,count(DISTINCT a.execution_id)::int AS allocations,
+      count(DISTINCT e.event_id)::int AS outbox,count(j.book)::int AS journals
+    FROM vexel.execution_fills f JOIN vexel.dealing_allocations a ON a.execution_id=f.id
+    JOIN vexel.execution_outbox e ON e.event_id=f.id LEFT JOIN vexel.trade_journals j ON j.execution_id=f.id
+    WHERE f.position_id=$1`, [positionId]);
+  expect(bundle).toEqual({ fills: 3, allocations: 3, outbox: 3, journals: 4 });
+  expect((await db.pool.query("SELECT position_lots::numeric=0 AS flat FROM vexel.dealing_positions WHERE position_id=$1",
+    [positionId])).rows[0].flat).toBe(true);
 });

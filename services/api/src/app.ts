@@ -11,6 +11,7 @@ import { Database } from "./database";
 import { LedgerService } from "./ledger";
 
 import { AdminOrdersController, OrderController } from "./execution/controller";
+import { EXECUTION_POLICY, ExecutionWriter, type ExecutionPolicy } from "./execution/writer";
 import { OrderAdmission } from "./execution/admission";
 import { DealingBook } from "./dealing/book";
 import { DealingController } from "./dealing/controller";
@@ -23,16 +24,16 @@ import { MarketStore } from "./market/store";
   imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }])],
   controllers: [IdentityController, CustomerController, AdminController, HealthController, MarketController, OrderController, DealingController, RiskController, AdminOrdersController],
   providers: [
-    Database, AuthService, AccountsService, LedgerService, AdminService, MarketStore, MarketRuntime, OrderAdmission, DealingBook,
+    Database, AuthService, AccountsService, LedgerService, AdminService, MarketStore, MarketRuntime, OrderAdmission, DealingBook, ExecutionWriter,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: AccessGuard },
   ],
 })
 class AppModule {}
 
-export async function createApp() {
+export async function createApp(policy?: ExecutionPolicy) {
   if (process.env.TRADING_MODE !== "demo") throw new Error("TRADING_MODE must be demo");
-  const app = await NestFactory.create(AppModule, { logger: ["error", "warn"], abortOnError: false });
+  const app = await NestFactory.create(policy ? { module: AppModule, providers: [{ provide: EXECUTION_POLICY, useValue: policy }] } : AppModule, { logger: ["error", "warn"], abortOnError: false });
   app.getHttpAdapter().getInstance().disable("x-powered-by");
   app.use(requestContext);
   app.setGlobalPrefix("v1");

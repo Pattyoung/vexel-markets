@@ -1,0 +1,16 @@
+# Execution commits and accounting
+
+The NestJS API owns order decisions and the PostgreSQL transaction. The execution writer and dealing book use the same transaction client. The HTTP controller returns the decision only after COMMIT completes. A lost response or interrupted transaction can be resolved using the authenticated request-lookup endpoint and the original idempotency key. A changed payload with that key is a conflict.
+
+Admission rechecks actor, session and ownership under locks, then holds the trading-account row and the instrument quote-head lock through commit. The account lock serializes competing fills and existing cash operations on that account. The quote guard uses the current healthy broker quote and rechecks availability after policy evaluation. Any approved evaluator must lock shared exposure limits consistently across accounts, validate the effective contract, entitlement, session, trading permissions and volume, and value the portfolio with approved rules. Normal application startup has no such evaluator and remains fail-closed. The integration test provides one directly in code using isolated replay data.
+
+Migration 006 stores immutable fills, signed lot movements, position versions, USD trade journals and committed outbox records. Each nonzero settled trading P&L produces one balanced debit/credit pair in each separately identified book. Customer balance takes its trade settlement delta from the customer virtual-liability postings. The existing demo cash journals are retained and the existing cash reconciliation covers that cash subledger. Deferred guards check the quote and ensure the fill has matching dealing, journals, audit and outbox evidence. The referenced broker quote retains the link to reference bid/ask and spread-policy evidence. The outbox is durable storage for later delivery.
+
+Supplying a position ID restricts the opposite-side order to a partial or full close in the same account and instrument. The transaction retains the original contract version for that position. A requested price mismatch is a rejection in the implemented lane. A rejection carries no execution ID.
+
+## Dependencies for enabling the engine
+
+- Bind the evaluator to immutable approved catalog, pricing entitlement and execution policy records and implement the durable requote offer and acceptance lifecycle.
+- Approve portfolio and cross-account risk, mark-to-market, margin and cash reservations, position amendment, stop behavior and negative-equity rules. The stored margin is a committed position allocation. Account-wide equity, free margin and margin level require fresh portfolio valuation. Cash withdrawal and transfer eligibility must consider risk before enabled accounts can use this lane.
+- Approve the chart of accounts and extend the trade journal for governed currencies, commission, financing, fees, reversals and combined cash/trade reconciliation. Broker position exposure updates on every fill. Marked and settled broker P&L reporting requires its approved chart and valuation.
+- Add outbox delivery and replay, production-role grants, failure and restore drills, and a gated release once regulatory, commercial, capital, custody, security and operational approvals are evidenced.

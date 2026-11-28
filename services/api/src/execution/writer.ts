@@ -1,0 +1,109 @@
+import { Inject, Injectable, Optional } from "@nestjs/common";
+import { randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
+import { audit } from "../database";
+import { atoms } from "../market/pricing";
+import { DealingBook } from "../dealing/book";
+
+export const EXECUTION_POLICY = Symbol("EXECUTION_POLICY");
+
+interface Position {
+  position_version: number;
+  contract_version: string;
+  remaining_lots: string;
+}
+
+export interface ExecutionRequest {
+  account: string;
+  instrument: string;
+  quote: string;
+  price: string;
+  side: "buy" | "sell";
+  lots: string;
+  positionId?: string;
+}
+
+interface ApprovedPlan {
+  contractVersion: string;
+  policyVersion: string;
+  entitlementVersion: string;
+  remainingMargin: string;
+  realizedPnl: string;
+  postings?: Record<"customer" | "broker", { debit: string; credit: string }>;
+}
+
+// The evaluator must use this transaction for policy, permissions, session and risk checks,
+// including any locks needed for limits shared across accounts.
+export interface ExecutionPolicy {
+  evaluate(client: PoolClient, request: Readonly<ExecutionRequest>, position: Readonly<Position> | undefined):
+    Promise<ApprovedPlan | "risk_rejected" | undefined>;
+}
+
+interface PreparedFill {
+  request: ExecutionRequest;
+  plan: ApprovedPlan;
+  positionId: string;
+  version: number;
+  delta: string;
+  remaining: string;
+}
+
+@Injectable()
+export class ExecutionWriter {
+  constructor(private readonly dealing: DealingBook,
+    @Optional() @Inject(EXECUTION_POLICY) private readonly policy?: ExecutionPolicy) {}
+
+  async prepare(client: PoolClient, request: ExecutionRequest, displayedPrice: string): Promise<PreparedFill | string> {
+    if (!this.policy) return "execution_policy_unavailable";
+    if (atoms(request.price) !== atoms(displayedPrice)) return "requested_price_unavailable";
+    const delta = request.side === "buy" ? request.lots : `-${request.lots}`;
+    const { rows: [position] } = await client.query<Position>(`
+      SELECT position_version,contract_version,remaining_lots::text FROM vexel.execution_positions
+      WHERE position_id=$1 AND account_id=$2 AND instrument_id=$3 AND remaining_lots<>0`,
+    [request.positionId ?? null, request.account, request.instrument]);
+    if (request.positionId && !position) return "invalid_position";
+    const { rows: [quantity] } = await client.query<{ remaining: string; valid: boolean }>(`
+      SELECT ($1::numeric+$2::numeric)::text AS remaining,
+        ($1::numeric=0 OR (sign($1::numeric)<>sign($2::numeric) AND abs($2::numeric)<=abs($1::numeric))) AS valid`,
+    [position?.remaining_lots ?? "0", delta]);
+    if (!quantity.valid) return "invalid_position";
+    const plan = await this.policy.evaluate(client, request, position);
+    if (!plan) return "execution_policy_unavailable";
+    if (typeof plan === "string") return plan;
+    if (!/^(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,10})?$/.test(plan.remainingMargin)
+        || !/^-?(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,2})?$/.test(plan.realizedPnl)) {
+      throw new Error("Invalid decimal in execution policy result");
+    }
+    if (position && position.contract_version !== plan.contractVersion) return "execution_policy_unavailable";
+    return { request, plan, positionId: request.positionId ?? randomUUID(),
+      version: (position?.position_version ?? 0) + 1, delta, remaining: quantity.remaining };
+  }
+
+  async commit(client: PoolClient, fill: PreparedFill, orderId: string, actor: string, correlation: string) {
+    const { request, plan, positionId, version, delta, remaining } = fill;
+    const executionId = randomUUID();
+    const { rows: [execution] } = await client.query(`
+      INSERT INTO vexel.execution_fills (id,order_id,position_id,position_version,contract_version,execution_policy_version,
+        entitlement_version,quote_id,price,delta_lots,remaining_lots,remaining_margin,realized_pnl)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+      RETURNING id AS "executionId",position_id AS "positionId",price::text AS "executedPrice",executed_at AS "executedAt"`,
+    [executionId, orderId, positionId, version, plan.contractVersion, plan.policyVersion, plan.entitlementVersion,
+      request.quote, request.price, delta, remaining, plan.remainingMargin, plan.realizedPnl]);
+    await this.dealing.record(client, { executionId, allocationNo: 1, positionId, version, accountId: request.account,
+      instrumentId: request.instrument, quoteId: request.quote, contractVersion: plan.contractVersion,
+      deltaLots: delta, positionLots: remaining });
+    if (plan.postings) {
+      for (const book of ["customer", "broker"] as const) {
+        const { debit, credit } = plan.postings[book];
+        await client.query(`INSERT INTO vexel.trade_journals (execution_id,book,currency,debit_code,credit_code,amount)
+          VALUES ($1,$2,'USD',$3,$4,abs($5::numeric))`, [executionId, book, debit, credit, plan.realizedPnl]);
+      }
+    }
+    const evidence = { orderId, executionId, positionId, quoteId: request.quote, policyVersion: plan.policyVersion,
+      contractVersion: plan.contractVersion, entitlementVersion: plan.entitlementVersion };
+    await client.query("INSERT INTO vexel.execution_outbox (event_id,kind,payload) VALUES ($1,'trade.executed.v1',$2)",
+      [executionId, evidence]);
+    await audit(client, actor, "trade.executed", "execution", executionId, correlation, evidence);
+    return execution;
+  }
+}

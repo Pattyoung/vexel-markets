@@ -69,7 +69,9 @@ Financial requests require an Idempotency-Key of 16–100 ASCII letters, digits,
 
 Amounts use JSON strings and accept a maximum of two fractional digits and sixteen whole digits. The API canonicalizes using integer cents and PostgreSQL stores exact numeric values. Cash deposit credits the customer virtual liability against the virtual control account and posts a separate balanced broker virtual settlement journal. Virtual withdrawal removes virtual funds by reversing the directions of a new posting. Transfers debit and credit the relevant customer liabilities within the customer book. None of these events represents cash held or sent.
 
-The runtime locks ownership and status and serializes competing account mutations. An operation, its journals, ledger entries and audit record commit together. PostgreSQL verifies that required journals match the posting template, balances each book and currency, prevents changes to posted rows and seals journals against later entries. Invented instruments, trading policy values and margin calculations are outside this implementation. General-purpose adjustments and ledger corrections require an approved append-only reversal workflow.
+The runtime locks ownership and status and serializes competing account mutations. An operation, its journals, ledger entries and audit record commit together. PostgreSQL verifies that required journals match the posting template, balances each book and currency, prevents changes to posted rows and seals journals against later entries. Migration 005 requires actor-owned operation accounts, a nonnegative final balance for virtual debits and exactly one matching posting audit event. This applies to new postings. Reconcile historical records before an upgrade.
+
+Invented instruments, trading policy values and margin calculations are outside this implementation. General-purpose adjustments and ledger corrections require an approved append-only reversal workflow.
 
 ## Verify
 

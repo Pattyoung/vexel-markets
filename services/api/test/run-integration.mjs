@@ -1,6 +1,7 @@
+import { Client } from "pg";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -28,6 +29,8 @@ async function availablePort() {
 
 let temporary;
 let stop;
+let start;
+let backup;
 let testExitCode = 1;
 try {
   let url = process.env.TEST_DATABASE_URL;
@@ -48,8 +51,17 @@ try {
       onLog: () => {}, onError: message => console.error(message),
     });
     await database.initialise();
-    await control(pgCtl, ["-D", data, "-l", path.join(temporary, "postgres.log"), "-o", `-h 127.0.0.1 -p ${port}`, "-w", "start"]);
-    stop = () => control(pgCtl, ["-D", data, "-m", "fast", "-w", "stop"]);
+    const boot = directory => control(pgCtl, ["-D", directory, "-l", path.join(temporary, "postgres.log"), "-o", `-h 127.0.0.1 -p ${port}`, "-w", "start"]);
+    const shutdown = directory => control(pgCtl, ["-D", directory, "-m", "fast", "-w", "stop"]);
+    start = () => boot(data);
+    await start();
+    stop = () => shutdown(data);
+    const copy = path.join(temporary, "restored");
+    backup = {
+      capture: () => cp(data, copy, { recursive: true, errorOnExist: true, force: false }),
+      start: () => boot(copy),
+      stop: () => shutdown(copy),
+    };
     url = `postgresql://postgres:${password}@127.0.0.1:${port}/postgres`;
   }
 
@@ -61,6 +73,38 @@ try {
     child.once("error", reject);
     child.once("exit", code => resolve(code ?? 1));
   });
+  if (testExitCode === 0 && start && stop) {
+    const state = async () => {
+      const client = new Client({ connectionString: url, connectionTimeoutMillis: 3000 });
+      try {
+        await client.connect();
+        const { rows: [row] } = await client.query(`SELECT
+          (SELECT count(*) FROM vexel.operations) AS operations,
+          (SELECT count(*) FROM vexel.audit_events) AS audit,
+          (SELECT count(*) FROM vexel.order_decisions) AS orders,
+          (SELECT sum(balance)::text FROM vexel.account_balances) AS balance`);
+        return JSON.stringify(row);
+      } finally { await client.end(); }
+    };
+    const expected = await state();
+    const shutdown = stop;
+    await shutdown();
+    stop = undefined;
+    let unavailable = false;
+    try { await state(); } catch { unavailable = true; }
+    if (!unavailable) throw new Error("Expected the isolated database to be unavailable");
+    await backup.capture();
+    await start();
+    stop = shutdown;
+    if (await state() !== expected) throw new Error("Committed demo records changed after restart");
+    console.log("Verified isolated PostgreSQL stop, unavailable state and committed-state recovery.");
+    await stop();
+    stop = undefined;
+    await backup.start();
+    stop = backup.stop;
+    if (await state() !== expected) throw new Error("Committed demo records differ in the restored cold copy");
+    console.log("Verified cold PostgreSQL copy restoration in a separate data directory.");
+  }
 } finally {
   await stop?.();
   if (temporary && path.dirname(temporary) === path.resolve(tmpdir()) && path.basename(temporary).startsWith("vexel-pg-")) {

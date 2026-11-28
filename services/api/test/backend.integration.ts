@@ -48,6 +48,11 @@ async function customer() {
   }
   const created = await post("onboarding/registrations", { email, password, displayName: "Synthetic Tester", invitation });
   expect(created.status).toBe(201);
+  const rejectedOrigin = await demoProxy(new Request("http://localhost:3100/api/demo/auth/login", {
+    method: "POST", headers: { Origin: "http://localhost:3101" }, body: "{}",
+  }), ["auth","login"], "public");
+  expect(rejectedOrigin.status).toBe(403);
+  expect((await post("auth/login", { email, password: "x".repeat(4100) })).status).toBe(413);
   const session = await post("auth/login", { email, password });
   expect(session.status).toBe(200);
   expect(await session.json()).toEqual({ role: "customer", mode: "demo" });
@@ -144,6 +149,35 @@ test("posts the virtual lifecycle once, protects account scope and survives conc
     await client.query("INSERT INTO vexel.journals (id,operation_id,book,currency) VALUES ($1,$2,'customer','USD')", [randomUUID(), invalidId]);
   })).rejects.toMatchObject({ code: "23514" });
   expect((await db.pool.query("SELECT id FROM vexel.operations WHERE id=$1", [invalidId])).rowCount).toBe(0);
+
+  // Validate database guard behavior without relying on the API validation layer.
+  const atomic = (operationId: string, source: string | null, dest: string | null, kind: string, amount: string, withAudit: boolean) =>
+    db.transaction(async client => {
+      await client.query(`INSERT INTO vexel.operations (id,kind,actor_id,source_id,destination_id,currency,amount,request_key,fingerprint,correlation_id)
+        VALUES ($1,$2,$3,$4,$5,'USD',$6,$7,'audit-fixture',$1)`, [operationId, kind, owner.id, source, dest, amount, randomUUID()]);
+      const accounts = await client.query(`SELECT id,code,trading_account_id FROM vexel.ledger_accounts
+        WHERE trading_account_id=$1 OR trading_account_id=$2 OR code='virtual_control' OR book='broker'`, [source, dest]);
+      const idOf = (code: string, position?: string | null) => accounts.rows.find(row => row.code === code && (!position || row.trading_account_id === position)).id;
+      const journals = [
+        ["customer", source ? idOf("virtual_liability",source) : idOf("virtual_control"),dest ? idOf("virtual_liability",dest) : idOf("virtual_control")],
+        ["broker",idOf(kind === "deposit" ? "virtual_settlement" : "virtual_offset"),idOf(kind === "deposit" ? "virtual_offset" : "virtual_settlement")],
+      ];
+      for (const [book,debit,credit] of journals) {
+        const journal = randomUUID();
+        await client.query("INSERT INTO vexel.journals (id,operation_id,book,currency) VALUES ($1,$2,$3,'USD')", [journal,operationId,book]);
+        await client.query(`INSERT INTO vexel.ledger_entries (journal_id,line_no,ledger_account_id,book,currency,side,amount)
+          VALUES ($1,1,$2,$4,'USD','debit',$5),($1,2,$3,$4,'USD','credit',$5)`, [journal,debit,credit,book,amount]);
+      }
+      if (withAudit) await client.query(`INSERT INTO vexel.audit_events (actor_id,action,target_type,target_id,correlation_id)
+        VALUES ($1,$2,'operation',$3,$3)`, [owner.id,`financial.${kind}`,operationId]);
+    });
+  const guardIds = [randomUUID(),randomUUID(),randomUUID()];
+  await expect(atomic(guardIds[0], null, primary, "deposit", "1", false)).rejects.toThrow("matching audit evidence");
+  await expect(atomic(guardIds[1], primary, null, "withdrawal", "26", true)).rejects.toThrow("overdraw");
+  await expect(atomic(guardIds[2], null, unrelated, "deposit", "1", true)).rejects.toThrow("belong to the actor");
+  expect((await db.pool.query("SELECT id FROM vexel.operations WHERE id=ANY($1::uuid[])", [guardIds])).rowCount).toBe(0);
+  const reads = await Promise.all(Array.from({ length: 16 }, () => request(`/accounts/${primary}`, { token: owner.token })));
+  expect(reads.every(read => read.status === 200 && read.body.balance === "25.00")).toBe(true);
 
   const auditor = await staff("auditor");
   const audit = await request("/admin/audit-events", { token: auditor });

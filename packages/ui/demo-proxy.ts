@@ -12,6 +12,29 @@ function allowed(mode: Mode, method: string, path: string) {
     : /^admin\/market\/(?:instruments\/[\da-f-]+\/policies|policies\/[\da-f-]+\/approval)$/.test(path);
 }
 
+const bodyLimit = 4096;
+
+async function readBody(request: Request): Promise<Uint8Array | null> {
+  const stream = request.body;
+  if (!stream) return new Uint8Array();
+  if (Number(request.headers.get("content-length")) > bodyLimit) return null;
+  const reader = stream.getReader();
+  const body = new Uint8Array(bodyLimit);
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return body.slice(0, size);
+      if (size + value.byteLength > bodyLimit) {
+        void reader.cancel().catch(() => {});
+        return null;
+      }
+      body.set(value, size);
+      size += value.byteLength;
+    }
+  } finally { reader.releaseLock(); }
+}
+
 export async function demoProxy(request: Request, parts: string[], mode: Mode) {
   const path = parts.join("/");
   const url = new URL(request.url);
@@ -30,12 +53,12 @@ export async function demoProxy(request: Request, parts: string[], mode: Mode) {
   try {
     const root = process.env.DEMO_API_URL ?? "http://127.0.0.1:3200/v1";
     const key = request.headers.get("idempotency-key");
-    const body = request.method === "POST" ? await request.text() : undefined;
-    if (body && Buffer.byteLength(body) > 4096) return respond({ message: "Request too large" }, 413);
+    const body = request.method === "POST" ? await readBody(request) : undefined;
+    if (body === null) return respond({ message: "Request too large" }, 413);
     const upstream = await fetch(`${root}/${path}${url.search}`, {
       method: request.method, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(7000),
-      headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...(!publicRoute ? { Authorization: `Bearer ${token}` } : {}), ...(key ? { "Idempotency-Key": key } : {}) },
-      body,
+      headers: { ...(body?.byteLength ? { "Content-Type": "application/json" } : {}), ...(!publicRoute ? { Authorization: `Bearer ${token}` } : {}), ...(key ? { "Idempotency-Key": key } : {}) },
+      body: body ? new TextDecoder().decode(body) : undefined,
     });
     const payload = await upstream.json();
     if (path === "auth/login" && upstream.ok) {

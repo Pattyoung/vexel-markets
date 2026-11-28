@@ -1,13 +1,17 @@
 # Implementation roadmap
 
-| Phase | Work | Exit evidence |
-| --- | --- | --- |
-| 0. Foundation | Repository structure, operating rules, architecture and decision register | Documents agree on scope and dependencies |
-| 1. Contracts and tooling | Approve initial demo policies, define quote/order/ledger contracts, evaluate engine runtimes, set up Docker and CI | Approved minimum policy set, repeatable environment and decimal compatibility tests |
-| 2. Identity and demo accounts | Set up authentication, staff roles, customer and trading-account lifecycle, and journal-backed demo funding | Ownership and staff access tests pass and demo balances reconcile |
-| 3. First internal trade | Replay sourced data for one approved symbol, apply versioned pricing and risk rules, and execute an approved order type | A committed fill updates positions, both books and audit. Invalid quotes, races and retries leave consistent state |
-| 4. User-facing demo | Build website, client portal, trading terminal and admin views. Add real-time recovery, exposure monitoring and reports | Playwright verifies the customer journey, staff permissions and state recovery |
-| 5. Pilot and readiness | Test realistic load, redelivery, restore and reconciliation. Exercise simulated payment events and operational incident scenarios | Agreed demo acceptance criteria and operational evidence are signed off |
-| 6. Separate production approval | Resolve jurisdiction, licensing, disclosures, client money, market-data rights, payments, controls and operational obligations | Explicit production approval before any real order or funds are enabled |
+The [production brokerage roadmap](PRODUCTION_BROKERAGE_ROADMAP.md) sets the development priority for the production-capable CFD platform. The existing demo remains the regression baseline. Demo functionality does not satisfy the production release gates.
 
-The first implementation milestone is one reproducible demo order traced from a sourced quote to the customer position, broker-side exposure and balanced journals. Resolve the applicable items in the [decision register](open-decisions.md) before enabling the path.
+| Stage | Work | Exit evidence |
+| --- | --- | --- |
+| P0. Decisions and contracts | Assign approvers, agree catalog and policy versioning, decide write ownership and environment boundaries | Approved ADRs and decision evidence for the next increment |
+| P1. Catalog and isolation | Extend the registry with versioned draft and approval workflows. Establish segregated staging and release controls. | Existing demo regression passes. Multiple asset classes are represented without enabling trading |
+| P2. First approved staged execution | Quote, buy/sell, explicit requote, close, positions, margin, broker exposure and accounting | Reproducible sourced replay with reconciled atomic execution and adverse-case evidence |
+| P3. Trading breadth | Expand instrument coverage, pending and protective orders, closeout and operational workflows | Approved per-instrument and jurisdiction policy coverage and concurrency tests |
+| P4. Customer and crypto integration | Approved identity and KYC/AML, account lifecycle, crypto verification and reconciliation, operator tools | Authorized test integrations, ledger separation and audited exception handling |
+| P5. Operational readiness | Security, production-shaped load, restore, failover and reporting drills | Independent evidence against approved targets and release controls |
+| P6. Independent release decision | Verify authorization, commercial terms, capital, custody, finance, security and operational readiness | Explicit scoped launch approval. Real capabilities stay disabled until authorized |
+
+P4 design can proceed in parallel with catalog and execution work. The first trading milestone remains a single approved staged instrument to verify the financial path. The catalog and architecture must support the wider multi-asset target.
+
+The [decision register](open-decisions.md) records open approval items. The [demo integration guide](DEMO_INTEGRATION.md) and [readiness audit](PRODUCTION_READINESS_REPORT.md) describe the implemented baseline and its limits.

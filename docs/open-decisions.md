@@ -1,20 +1,25 @@
 # Unresolved decisions
 
-All entries are open. Owners below are accountable roles to assign. Record an approver, approved outcome and effective date when closing each decision.
+The confirmed direction is recorded in the [production brokerage roadmap](PRODUCTION_BROKERAGE_ROADMAP.md). All decisions below remain open unless formally approved. Record owner, approvers, evidence, jurisdiction/account/instrument scope, effective date and review date. Reviewed proposals do not become defaults by appearing here.
 
 | ID | Decision | Suggested owner | Needed before |
 | --- | --- | --- | --- |
 | B01 | Legal entity, target and excluded markets, customer eligibility, licensing and permitted products | Legal and Compliance | External pilot or live launch, as applicable |
-| B02 | Demo instruments, account and settlement currencies, contract sizes, tick and lot increments, and trading calendars | Product and Dealing | Demo pricing and orders |
+| B02 | Approved instruments, asset class, currencies, contract sizes, lot ranges and steps, tick sizes and values, precision, sessions and breaks, and per-symbol execution eligibility | Product and Dealing | Demo pricing and orders |
 | B03 | Market-data vendor, permitted display and replay rights, fallback feed and freshness rules | Dealing and Legal | Feed integration |
-| B04 | Spread method, values, configuration scope, approvals and activation history | Dealing and Risk | Executable quotes |
-| B05 | Supported order types, time-in-force, fill granularity, quote tolerance, repricing, requotes and rejection rules | Product and Dealing | Execution |
-| B06 | Leverage, margin and conversion formulas, stop-out thresholds, liquidation sequencing and negative-balance treatment | Risk and Finance | Demo trading |
+| B04 | Variable spread method, markup bounds and attribution, instrument/account-type precedence, approvals and activation history | Dealing and Risk | Executable quotes |
+| B05 | Instant-execution eligibility, exact requested price validation, explicit requote acceptance and expiry, rejection, price gaps, time-in-force, fill granularity and pending-order trigger semantics | Product and Dealing | Execution |
+| B06 | Fixed/dynamic and initial/maintenance margin, leverage precedence, conversion, jurisdiction overrides, margin call and stop-out, closeout sequencing and negative-equity treatment. Proposed 100%/50% require approval. | Risk and Finance | Demo trading |
 | B07 | Exposure measures, thresholds, trading restrictions, scoped emergency controls and approval authority | Risk and Dealing | Demo trading |
 | B08 | Position model, realized and unrealized P&L, commissions, financing and rollover policy | Dealing and Finance | Positions and valuation |
 | B09 | Customer and broker charts of accounts, posting events, demo funding policy and reconciliation sign-off | Finance | Demo funding and first trade |
 | B10 | Onboarding and KYC/AML, complaints, disclosures, client-money arrangements and reporting obligations | Legal, Compliance and Finance | Relevant workflows and launch approval |
 | B11 | Payment providers and currencies, deposit/withdrawal controls, refunds and dispute reconciliation | Finance and Compliance | Live payments |
+| B12 | Crypto funding provider, allowed assets and networks, confirmation/finality and reorg policy, blockchain screening, wallet validation, refunds and approved beneficiary controls | Finance, Legal and Compliance | Crypto adapter integration and staged testing |
+| B13 | Custodian or banking arrangements, segregation, control of keys, approved capital, insolvency treatment and safeguarding reconciliation | Finance and Legal | Any real funds or launch |
+| B14 | Protective orders, trailing calculations, modification rights, partial closes, priority, gap behavior and the mark/trigger side for every instrument | Product, Dealing and Risk | Protective execution |
+| B15 | Customer lifecycle and classification by market, account types, leverage permissions, statements, complaint handling and staff approval segregation | Product, Legal, Compliance and Operations | Staged operational workflows |
+| B16 | Independent release authority, evidence, reporting obligations, incident escalation and activation or rollback scope by entity and territory | Legal, Finance, Risk, Security and Operations | Production release decision |
 | T01 | Final engine runtime, decimal scale and rounding, overflow handling and serialization contracts | Engineering and Finance | Domain implementation |
 | T02 | Database ownership, transaction isolation and locking, migration tooling, audit durability and retention | Engineering, Finance and Security | Trading persistence |
 | T03 | Identity provider, account/staff authorization model, MFA and privileged access review | Security and Engineering | Authentication implementation |
@@ -22,3 +27,5 @@ All entries are open. Owners below are accountable roles to assign. Record an ap
 | T05 | Hosting provider and region, data residency, secrets, CI/CD and environment isolation | Operations, Security and Compliance | Shared demo deployment |
 | T06 | Demo load and latency targets, availability, recovery objectives, market-data gap alerts and runbooks | Operations, Engineering and Dealing | Demo acceptance |
 | T07 | Workspace/build tooling, dependency versions, contract generation and native test runner | Engineering | Application scaffolding |
+| T08 | Catalogue and policy schemas, version precedence, activation gates, quote-entitlement model, contract and ledger traceability | Engineering, Dealing and Finance | P1 architecture review |
+| T09 | Runtime capability gates, provider and staff isolation, demo exclusion from production builds, infrastructure as code, release, monitoring and RPO/RTO verification | Operations, Security and Engineering | Production-shaped staging |

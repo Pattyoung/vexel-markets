@@ -6,6 +6,8 @@
 
 Each customer fill produces an equal-and-opposite broker quantity in the internal dealing book. The engine maintains broker-side inventory per approved scope and derives exposure metrics from that book, including separate long, short, gross and net views where the approved aggregation supports them. Normalizing across instruments or currencies requires approved conversion marks and units. Retain mark references, timestamps, coverage and valuation policy versions. Separate realized and unrealized dealing P&L and reconcile to the applicable accounting treatment. A low net position alone cannot establish low gross or concentration risk.
 
+The local [dealing book](DEALING_BOOK.md) projects signed lots and preserves allocation evidence for independent reconciliation.
+
 ## Authoritative controls
 
 | Control | Evaluation and evidence |

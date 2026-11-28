@@ -4,6 +4,7 @@ import type { INestApplication } from "@nestjs/common";
 import { WebSocket } from "ws";
 import { createApp } from "../src/app";
 import { hashPassword, staffTotp } from "../src/auth";
+import { DealingBook, reconcileBook } from "../src/dealing/book";
 import { Database } from "../src/database";
 import { MarketStore } from "../src/market/store";
 import { migrate } from "../src/migration-runner";
@@ -131,6 +132,35 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   expect((await call(`/accounts/${account}/order-requests/${key}`, token)).body).toEqual(first.body);
   expect((await call(path, token)).body.decisions).toHaveLength(2);
   expect((await db.pool.query("SELECT count(*)::int AS count FROM vexel.audit_events WHERE target_id=$1", [first.body.orderId])).rows[0].count).toBe(1);
+
+  // Explicit test-only execution allocations. The HTTP order endpoint above never fills.
+  const book = app.get(DealingBook);
+  const baseAllocation = {
+    allocationNo: 1, version: 1, accountId: account, instrumentId: id,
+    quoteId: quote.id, contractVersion: randomUUID(),
+  };
+  const long = { ...baseAllocation, executionId: randomUUID(), positionId: randomUUID(), deltaLots: "15", positionLots: "15" };
+  const short = { ...baseAllocation, executionId: randomUUID(), positionId: randomUUID(), deltaLots: "-9", positionLots: "-9" };
+  const record = (entry: typeof long) => db.transaction(client => book.record(client, entry));
+  await Promise.all([record(long), record({ ...long, deltaLots: "15.00" }), record(short)]);
+  const exposures = await call(`/admin/dealing/exposure?instrumentId=${id}`, ops);
+  expect(exposures.body.rows).toEqual([expect.objectContaining({
+    customerLongLots: "15", customerShortLots: "9", customerNetLots: "6", brokerNetLots: "-6", grossLots: "24",
+  })]);
+  expect(exposures.body.valuation).toEqual({ status: "policy_unavailable", realized: null, unrealized: null });
+  const customerExposure = await call(`/admin/dealing/exposure?customerId=${registered.body.customerId}`, ops);
+  expect(customerExposure.body.rows).toEqual([expect.objectContaining({ customerId: registered.body.customerId, brokerNetLots: "-6" })]);
+  expect((await call("/admin/dealing/exposure", token)).status).toBe(403);
+  await expect(record({ ...long, positionLots: "16" })).rejects.toThrow("conflicts");
+  const close = { ...long, executionId: randomUUID(), version: 2, deltaLots: "-15", positionLots: "0" };
+  await expect(record({ ...close, deltaLots: "-14" })).rejects.toThrow("prior position version");
+  await record(close);
+  const history = await call(`/admin/dealing/instruments/${id}/history`, ops);
+  expect(history.body.rows).toHaveLength(3);
+  expect(history.body.rows).toContainEqual(expect.objectContaining({ executionId: close.executionId, brokerDeltaLots: "15", positionLots: "0" }));
+  await expect(db.pool.query("UPDATE vexel.dealing_allocations SET delta_lots=12 WHERE execution_id=$1", [long.executionId])).rejects.toMatchObject({ code: "23514" });
+  expect(reconcileBook([long, short, close], [long, short, close], [short]).reconciled).toBe(true);
+  expect(reconcileBook([long, close], [long, short, close], [short])).toMatchObject({ reconciled: false, allocationBreaks: [{ count: -1 }], positionBreaks: [{ count: -1 }] });
 
   const incident = stream(ops, "monitor", message => message.incidents.some((entry: any) => entry.instrument_id === id && entry.reason === "stale_reference"));
   await ingest(2, -1200);

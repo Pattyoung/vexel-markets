@@ -32,6 +32,7 @@ GRANT SELECT ON vexel.price_policies, vexel.price_approvals, vexel.market_heads,
 GRANT INSERT ON vexel.price_policies, vexel.price_approvals, vexel.market_heads,
   vexel.reference_ticks, vexel.broker_quotes, vexel.market_incidents TO vexel_demo_api;
 GRANT UPDATE (policy_id,provider,provider_symbol,state) ON vexel.market_heads TO vexel_demo_api;
+GRANT SELECT, INSERT ON vexel.order_decisions TO vexel_demo_api;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA vexel TO vexel_demo_api;
 ```
 

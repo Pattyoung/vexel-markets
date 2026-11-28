@@ -26,10 +26,10 @@ afterAll(async () => {
   await app?.close();
 });
 
-async function call(path: string, token?: string, body?: unknown) {
+async function call(path: string, token?: string, body?: unknown, key?: string) {
   const result = await fetch(base + "/v1" + path, {
     method: body ? "POST" : "GET",
-    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { "Content-Type": "application/json" } : {}) },
+    headers: { ...(key ? { "Idempotency-Key": key } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   return { status: result.status, body: await result.json() };
@@ -98,6 +98,39 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   const evidence = await call(`/admin/market/quotes/${quote.id}`, ops);
   expect(evidence.body.reference).toMatchObject({ raw: { n: 1, bid: "100.04", ask: "100.06" }, dataset: "synthetic-test-fixture" });
   expect((await call(`/market/${id}/history`, ops)).body.quotes).toHaveLength(1);
+
+  const email = `${randomUUID()}@example.test`;
+  const password = "order-fixture-password";
+  const registered = await call("/onboarding/registrations", undefined, {
+    email, password, displayName: "Order fixture", invitation: process.env.DEMO_INVITATION_CODE,
+  });
+  expect(registered.status).toBe(201);
+  const session = await call("/auth/login", undefined, { email, password });
+  const token = session.body.token;
+  const account = (await call("/accounts", token, { currency: "USD" })).body.id;
+  const path = `/accounts/${account}/orders`;
+  const order = { instrumentId: id, quoteId: quote.id, type: "market", side: "buy", lots: "0.10", requestedPrice: "100.06" };
+  const key = randomUUID();
+  const [first, retry] = await Promise.all([call(path, token, order, key), call(path, token, { ...order, lots: "0.1" }, key)]);
+  expect(first.status).toBe(201);
+  expect(retry.body).toEqual(first.body);
+  expect(first.body).toMatchObject({ reason: "execution_policy_unavailable", displayedPrice: "100.06", executionId: null });
+  expect((await call(path, token, { ...order, lots: "0.2" }, key)).status).toBe(409);
+  expect((await call(path, token, { ...order, quoteId: randomUUID() }, randomUUID())).body.reason).toBe("quote_unavailable");
+
+  const failureKey = randomUUID();
+  const original = db.transaction.bind(db);
+  const fail = jest.spyOn(db, "transaction").mockImplementationOnce(fn => original(async client => {
+    await fn(client);
+    throw new Error("Injected failure before commit");
+  }));
+  try {
+    expect((await call(path, token, order, failureKey)).status).toBe(500);
+  } finally { fail.mockRestore(); }
+  expect((await call(`/accounts/${account}/order-requests/${failureKey}`, token)).status).toBe(404);
+  expect((await call(`/accounts/${account}/order-requests/${key}`, token)).body).toEqual(first.body);
+  expect((await call(path, token)).body.decisions).toHaveLength(2);
+  expect((await db.pool.query("SELECT count(*)::int AS count FROM vexel.audit_events WHERE target_id=$1", [first.body.orderId])).rows[0].count).toBe(1);
 
   const incident = stream(ops, "monitor", message => message.incidents.some((entry: any) => entry.instrument_id === id && entry.reason === "stale_reference"));
   await ingest(2, -1200);

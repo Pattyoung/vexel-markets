@@ -1,0 +1,29 @@
+import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, Query } from "@nestjs/common";
+import { Roles } from "../auth";
+import { Context, type ApiContext } from "../context";
+import { OrderAdmission, OrderDto } from "./admission";
+
+const uuid = new ParseUUIDPipe({ version: "4" });
+
+@Roles("customer")
+@Controller("accounts/:accountId")
+export class OrderController {
+  constructor(private readonly orders: OrderAdmission) {}
+
+  @Post("orders")
+  submit(@Context() ctx: ApiContext, @Param("accountId", uuid) account: string,
+    @Headers("idempotency-key") key: string | undefined, @Body() input: OrderDto) {
+    return this.orders.submit(ctx, account, key, input);
+  }
+
+  @Get("orders")
+  history(@Context() ctx: ApiContext, @Param("accountId", uuid) account: string,
+    @Query("before", new ParseUUIDPipe({ version: "4", optional: true })) before?: string) {
+    return this.orders.history(ctx, account, before);
+  }
+
+  @Get("order-requests/:key")
+  lookup(@Context() ctx: ApiContext, @Param("accountId", uuid) account: string, @Param("key") key: string) {
+    return this.orders.lookup(ctx, account, key);
+  }
+}

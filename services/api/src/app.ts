@@ -16,11 +16,12 @@ import { DealingBook } from "./dealing/book";
 import { DealingController } from "./dealing/controller";
 import { MarketController } from "./market/controller";
 import { MarketRuntime } from "./market/runtime";
+import { RiskController } from "./risk/controller";
 import { MarketStore } from "./market/store";
 
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }])],
-  controllers: [IdentityController, CustomerController, AdminController, HealthController, MarketController, OrderController, DealingController],
+  controllers: [IdentityController, CustomerController, AdminController, HealthController, MarketController, OrderController, DealingController, RiskController],
   providers: [
     Database, AuthService, AccountsService, LedgerService, AdminService, MarketStore, MarketRuntime, OrderAdmission, DealingBook,
     { provide: APP_GUARD, useClass: ThrottlerGuard },

@@ -143,6 +143,10 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   const short = { ...baseAllocation, executionId: randomUUID(), positionId: randomUUID(), deltaLots: "-9", positionLots: "-9" };
   const record = (entry: typeof long) => db.transaction(client => book.record(client, entry));
   await Promise.all([record(long), record({ ...long, deltaLots: "15.00" }), record(short)]);
+  expect((await call(`/accounts/${account}/risk`, token)).body).toMatchObject({ balance: "0", controls: "policy_unavailable", valuation: null });
+  expect((await call("/admin/risk", token)).status).toBe(403);
+  expect((await call(`/admin/risk?instrumentId=${id}`, ops)).body).toMatchObject({ controls: "policy_unavailable",
+    capitalRelativeExposure: null, rows: [expect.objectContaining({ brokerNetLots: "-6", grossLots: "24" })] });
   const exposures = await call(`/admin/dealing/exposure?instrumentId=${id}`, ops);
   expect(exposures.body.rows).toEqual([expect.objectContaining({
     customerLongLots: "15", customerShortLots: "9", customerNetLots: "6", brokerNetLots: "-6", grossLots: "24",

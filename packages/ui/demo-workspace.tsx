@@ -1,0 +1,269 @@
+"use client";
+
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Button } from "./button";
+import { DataTable, Panel, State } from "./primitives";
+
+type Row = Record<string, unknown>;
+type Data = { value?: Row; error?: string; status?: number };
+class ApiError extends Error { constructor(message: string, readonly status: number) { super(message); } }
+
+async function request(path: string, body?: Row, key?: string): Promise<Row> {
+  const response = await fetch("/api/demo/" + path, {
+    method: body ? "POST" : "GET",
+    headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...(key ? { "Idempotency-Key": key } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+    cache: "no-store",
+  });
+  const data = await response.json();
+  if (!response.ok) throw new ApiError(Array.isArray(data.message) ? data.message.join(" · ") : data.message ?? "Demo request failed", response.status);
+  return data;
+}
+
+function useData(path: string, interval = 0) {
+  const [refresh, setRefresh] = useState(0);
+  const [data, setData] = useState<Data & { path?: string }>({});
+  useEffect(() => {
+    if (!path) return;
+    let active = true;
+    let pending = false;
+    async function read() {
+      if (pending) return;
+      pending = true;
+      try {
+        const value = await request(path);
+        if (active) setData({ path, value });
+      } catch (error) {
+        if (active) setData({ path, error: error instanceof Error ? error.message : "Demo data unavailable", status: error instanceof ApiError ? error.status : undefined });
+      } finally { pending = false; }
+    }
+    void read();
+    const timer = interval ? setInterval(() => void read(), interval) : undefined;
+    return () => { active = false; clearInterval(timer); };
+  }, [path, refresh, interval]);
+  return { data: data.path === path ? data : {}, reload: () => setRefresh(value => value + 1) };
+}
+
+type Field = { name: string; label: string; type?: string; pattern?: string };
+function ActionForm({ fields, label, run }: { fields: Field[]; label: string; run: (values: Record<string, string>) => Promise<string> }) {
+  const [result, setResult] = useState<{ text: string; error: boolean }>();
+  const [busy, setBusy] = useState(false);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setResult(undefined);
+    const values = Object.fromEntries([...new FormData(event.currentTarget)].map(([key, value]) => [key, String(value)]));
+    try { setResult({ text: await run(values), error: false }); }
+    catch (error) { setResult({ text: error instanceof Error ? error.message : "Request failed", error: true }); }
+    finally { setBusy(false); }
+  }
+  return <form className="stack" onSubmit={submit}>
+    {fields.map(field => <label key={field.name} className="field">{field.label}
+      <input name={field.name} type={field.type ?? "text"} pattern={field.pattern} required maxLength={150} />
+    </label>)}
+    <Button type="submit" disabled={busy}>{busy ? "Working…" : label}</Button>
+    {result && <State title={result.text} error={result.error} />}
+  </form>;
+}
+
+export function DemoSignIn({ staff = false, register = false, done }: { staff?: boolean; register?: boolean; done?: () => void }) {
+  const fields: Field[] = [
+    { name: "email", label: "Demo email", type: "email" }, { name: "password", label: "Demo password", type: "password" },
+    ...(register ? [{ name: "displayName", label: "Display name" }, { name: "invitation", label: "Demo invitation", type: "password" }] : []),
+    ...(staff ? [{ name: "otp", label: "Staff verification code", pattern: "[0-9]{6}" }] : []),
+  ];
+  return <Panel title={register ? "Register demo identity" : staff ? "Staff demo sign in" : "Demo sign in"}>
+    <ActionForm fields={fields} label={register ? "Register" : "Sign in"} run={async values => {
+      await request(register ? "onboarding/registrations" : "auth/login", values);
+      done?.();
+      return register ? "Demo identity created. Sign in to continue." : "Signed in to the demo.";
+    }} />
+  </Panel>;
+}
+
+function rowsFrom(data: Row, key: string): Row[] {
+  return Array.isArray(data[key]) ? data[key] as Row[] : [];
+}
+
+function show(value: unknown) {
+  if (value === null || value === undefined) return "Unavailable";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+function Records({ rows, label, fields }: { rows: Row[]; label: string; fields?: string[] }) {
+  const columns = fields ?? Object.keys(rows[0] ?? {});
+  return <DataTable name={label} columns={columns} rows={rows.map(row => columns.map(column => show(row[column])))} empty="No recorded demo data" />;
+}
+
+function Readout({ data, children }: { data: Data; children: (value: Row) => ReactNode }) {
+  if (data.error) return <State title={data.error} error />;
+  if (!data.value) return <State title="Loading demo data" loading />;
+  return children(data.value);
+}
+
+function useRetryablePost() {
+  const previous = useRef<{ signature: string; key: string; path: string; payload: Row } | null>(null);
+  const [unresolved, setUnresolved] = useState(false);
+  async function send(path: string, payload: Row) {
+    const signature = JSON.stringify([path, payload]);
+    if (previous.current && previous.current.signature !== signature) throw new Error("Resolve the previous request using its original inputs before submitting a different request.");
+    const key = previous.current?.key ?? crypto.randomUUID();
+    previous.current = { signature, key, path, payload };
+    try {
+      const response = await request(path, payload, key);
+      previous.current = null;
+      setUnresolved(false);
+      return response;
+    } catch (error) {
+      if (error instanceof ApiError && [400, 404, 409].includes(error.status)) previous.current = null;
+      setUnresolved(previous.current !== null);
+      throw error;
+    }
+  }
+  return { send, unresolved, retry: async () => {
+    if (!previous.current) return undefined;
+    return send(previous.current.path, previous.current.payload);
+  } };
+}
+
+export function CustomerWorkspace({ page, terminal = false }: { page: string; terminal?: boolean }) {
+  const accounts = useData("accounts");
+  const list = rowsFrom(accounts.data.value ?? {}, "accounts");
+  const [selected, select] = useState("");
+  const id = selected || String(list[0]?.id ?? "");
+  const risk = useData(id ? `accounts/${id}/risk` : "");
+  const cash = useData(id && !terminal ? `accounts/${id}/transactions` : "");
+  const orders = useData(id && terminal ? `accounts/${id}/orders` : "");
+  const market = useData(terminal && accounts.data.value ? "market/snapshot" : "", 2000);
+  const { send: post, unresolved, retry } = useRetryablePost();
+  const [notice, setNotice] = useState("");
+  async function sessionAction(action: "create" | "logout") {
+    try {
+      await request(action === "create" ? "accounts" : "auth/logout", action === "create" ? { currency: "USD" } : {});
+      select("");
+      accounts.reload();
+      setNotice("");
+    } catch (error) { setNotice(error instanceof Error ? error.message : "Demo action failed"); }
+  }
+  if (accounts.data.status === 401) return <DemoSignIn done={accounts.reload} />;
+  return <div className="stack">
+    <Readout data={accounts.data}>{() => <>
+      <div className="flow"><Button onClick={() => void sessionAction("create")}>Create virtual USD account</Button><Button variant="outline" onClick={() => void sessionAction("logout")}>Sign out</Button></div>
+      {notice && <State title={notice} />}
+      {unresolved && <Button variant="outline" onClick={() => void retry().then(result => { if (result) { setNotice(`Original request: ${show(result.status)} · ${show(result.orderId ?? result.id)}`); cash.reload(); risk.reload(); orders.reload(); } }, error => setNotice(error.message))}>Retry original request</Button>}
+      {!id ? <State title="No demo trading accounts yet" /> :
+        <label className="field">Demo account<select value={id} onChange={event => select(event.target.value)}>{list.map(account => <option key={String(account.id)} value={String(account.id)}>{String(account.id)} · {String(account.status)}</option>)}</select></label>}
+    </>}</Readout>
+    {id && <Panel title="Account risk"><Readout data={risk.data}>{value => <>
+      <p>Virtual balance · {show(value.balance)} {show(value.currency)}</p>
+      <p className="fine">Equity, margin and trading remain unavailable pending policy approval.</p>
+    </>}</Readout></Panel>}
+    {terminal ? <>
+      <Panel title="Sourced replay quotes"><Readout data={market.data}>{value => <MarketOrders instruments={rowsFrom(value, "instruments")} account={id} post={post} refresh={orders.reload} />}</Readout></Panel>
+      {id && <Panel title="Order decisions"><Readout data={orders.data}>{value => <Records label="Order history" rows={rowsFrom(value, "decisions")} fields={["type", "side", "lots", "requestedPrice", "status", "reason"]} />}</Readout></Panel>}
+    </> : id && <>
+      {(page === "/deposits" || page === "/withdrawals" || page === "/transfers") && <Panel title="Virtual funds only">
+        <ActionForm key={id + page} label={page === "/transfers" ? "Post demo transfer" : "Post virtual transaction"} fields={[
+          ...(page === "/transfers" ? [{ name: "destinationId", label: "Destination demo account ID" }] : []),
+          { name: "amount", label: "Amount in virtual USD", pattern: "[0-9]+([.][0-9]{1,2})?" },
+        ]} run={async values => {
+          const payload = { ...values, currency: "USD", ...(page === "/transfers" ? { sourceId: id } : {}) };
+          const result = await post(page === "/transfers" ? "transfers" : `accounts/${id}${page}`, payload);
+          cash.reload(); risk.reload();
+          return `Virtual transaction ${show(result.status)} · ${show(result.id)}`;
+        }} />
+      </Panel>}
+      <Panel title="Virtual transaction history"><Readout data={cash.data}>{value => <Records label="Virtual transaction history" rows={rowsFrom(value, "operations")} fields={["kind", "amount", "currency", "status", "createdAt"]} />}</Readout></Panel>
+    </>}
+  </div>;
+}
+
+type Post = (path: string, payload: Row) => Promise<Row>;
+function MarketOrders({ instruments, account, post, refresh }: { instruments: Row[]; account: string; post: Post; refresh: () => void }) {
+  return <>
+    <Records label="Replay instruments" rows={instruments.map(row => ({ ...row, ...(row.quote as Row ?? {}) }))} fields={["symbol", "status", "bid", "ask", "validUntil"]} />
+    <p className="fine">Demo orders record an admission decision. Fills, open positions, protection and position changes require approved execution rules.</p>
+    {account && instruments.some(row => row.quote) && <ActionForm label="Submit demo order request" fields={[
+      { name: "symbol", label: "Instrument symbol" }, { name: "side", label: "Side (buy or sell)", pattern: "buy|sell" },
+      { name: "lots", label: "Volume (lots)", pattern: "[0-9]+([.][0-9]{1,10})?" },
+    ]} run={async ({ symbol, side, lots }) => {
+      const instrument = instruments.find(row => row.symbol === symbol);
+      const quote = instrument?.quote as Row | undefined;
+      if (!quote || Date.parse(String(quote.validUntil)) <= Date.now()) throw new Error("No current broker quote for this instrument.");
+      const result = await post(`accounts/${account}/orders`, {
+        instrumentId: instrument?.instrumentId, quoteId: quote.id, type: "market", side, lots, requestedPrice: side === "buy" ? quote.ask : quote.bid,
+      });
+      refresh();
+      return `Order decision: ${show(result.status)} · ${show(result.reason)}`;
+    }} />}
+  </>;
+}
+
+const adminViews: Record<string, { path: string; keys: string[] }> = {
+  "/": { path: "admin/market", keys: ["heads", "incidents"] },
+  "/customers": { path: "admin/customers", keys: ["customers"] },
+  "/accounts": { path: "admin/accounts", keys: ["accounts"] },
+  "/verification": { path: "admin/customers", keys: ["customers"] },
+  "/trading-activity": { path: "admin/orders", keys: ["orders"] },
+  "/orders": { path: "admin/orders", keys: ["orders"] },
+  "/pricing": { path: "admin/market", keys: ["heads", "incidents"] },
+  "/spreads": { path: "admin/market", keys: ["heads"] },
+  "/market-data": { path: "admin/market", keys: ["heads", "incidents"] },
+  "/exposure": { path: "admin/dealing/exposure", keys: ["rows"] },
+  "/dealing-pandl": { path: "admin/dealing/exposure", keys: ["rows"] },
+  "/risk": { path: "admin/risk", keys: ["rows"] },
+  "/reports": { path: "admin/reconciliation", keys: [] },
+  "/deposits-and-withdrawals": { path: "admin/operations", keys: ["operations"] },
+  "/audit-logs": { path: "admin/audit-events", keys: ["events"] },
+  "/staff-permissions": { path: "admin/users", keys: ["users"] },
+};
+
+export function AdminWorkspace({ page }: { page: string }) {
+  const [filter, setFilter] = useState("");
+  const [sessionError, setSessionError] = useState("");
+  const positions = page === "/positions" || page === "/internal-dealing-book";
+  const view = Object.hasOwn(adminViews, page) ? adminViews[page] : adminViews["/"];
+  const path = positions && filter ? `admin/dealing/instruments/${encodeURIComponent(filter)}/${page === "/positions" ? "positions" : "history"}` : view.path;
+  const { data, reload } = useData(path);
+  if (data.status === 401) return <DemoSignIn staff done={reload} />;
+  const keyList = positions && filter ? ["rows"] : view.keys;
+  return <div className="stack">
+    <div className="flow"><Button variant="outline" onClick={reload}>Refresh</Button><Button variant="outline" onClick={() => {
+      void request("auth/logout", {}).then(reload, error => setSessionError(error.message));
+    }}>Sign out</Button></div>
+    {sessionError && <State title={sessionError} error />}
+    {positions && <Panel title="Instrument lookup"><ActionForm label="Load instrument records" fields={[{ name: "instrument", label: "Instrument ID" }]} run={async values => {
+      setFilter(values.instrument.trim()); return "Instrument filter applied.";
+    }} /></Panel>}
+    <Readout data={data}>{value => <>
+      {keyList.length ? keyList.map(key => <Panel title={key === "rows" ? "Demo records" : key} key={key}>
+        <Records label={key} rows={rowsFrom(value, key)} />
+      </Panel>) : <Panel title="Demo reconciliation"><Records label="Reconciliation" rows={[value]} /></Panel>}
+      {value.valuation !== undefined && <p className="fine">Monetary valuation requires an approved policy.</p>}
+      {page === "/risk" && <p className="fine">Rule alerts and enforcement await approved risk policy. Feed alerts are available in Market data.</p>}
+    </>}</Readout>
+    {page === "/spreads" && data.status !== 401 && <div className="stack">
+      <Panel title="Propose demo spread · Catalog role"><ActionForm label="Propose policy" fields={[
+        { name: "instrument", label: "Instrument ID" }, { name: "providerSymbol", label: "Replay source symbol" },
+        { name: "tick", label: "Approved price tick" }, { name: "spreadTicks", label: "Approved total spread in ticks" },
+        { name: "maxAgeMs", label: "Approved maximum quote age in milliseconds" },
+        { name: "futureSkewMs", label: "Approved future timestamp tolerance in milliseconds" },
+        { name: "maxMoveBps", label: "Approved maximum midpoint move in basis points" },
+        { name: "recoveryTicks", label: "Approved consecutive recovery observations" },
+      ]} run={async values => {
+        const { instrument, providerSymbol, tick, ...rules } = values;
+        const result = await request(`admin/market/instruments/${encodeURIComponent(instrument)}/policies`, {
+          providerSymbol, tick, ...Object.fromEntries(Object.entries(rules).map(([key, value]) => [key, Number(value)])),
+        });
+        return `Proposal recorded · ${show(result.id)}`;
+      }} /></Panel>
+      <Panel title="Approve demo spread · Operations role"><ActionForm label="Approve policy" fields={[
+        { name: "id", label: "Policy ID" }, { name: "reason", label: "Approval evidence reference" },
+      ]} run={async ({ id, reason }) => {
+        const result = await request(`admin/market/policies/${encodeURIComponent(id)}/approval`, { reason });
+        reload(); return `Policy ${show(result.status)}`;
+      }} /></Panel>
+    </div>}
+  </div>;
+}

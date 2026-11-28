@@ -97,6 +97,12 @@ export class AdminService {
     return { mode: "demo", events: rows };
   }
 
+  async operations() {
+    const { rows } = await this.db.pool.query(`SELECT id,kind,source_id AS "sourceId",destination_id AS "destinationId",
+      currency,amount::text,created_at AS "createdAt" FROM vexel.operations ORDER BY created_at DESC,id DESC LIMIT 100`);
+    return { mode: "demo", operations: rows };
+  }
+
   async journals(operationId: string) {
     const { rows } = await this.db.pool.query(
       `SELECT j.id,j.book,j.currency,j.posting_policy AS "postingPolicy",e.line_no AS "lineNumber",e.side,e.amount::text,

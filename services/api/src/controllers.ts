@@ -108,6 +108,9 @@ export class AdminController {
   @Roles("finance", "auditor") @Get("reconciliation")
   reconcile() { return this.admin.reconcile(); }
 
+  @Roles("finance", "auditor") @Get("operations")
+  operations() { return this.admin.operations(); }
+
   @Roles("finance", "auditor") @Get("operations/:id/journals")
   journals(@Param("id", uuid) id: string) { return this.admin.journals(id); }
 }

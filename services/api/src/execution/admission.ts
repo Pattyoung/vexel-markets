@@ -85,6 +85,12 @@ export class OrderAdmission {
     });
   }
 
+  async recent() {
+    const { rows } = await this.db.pool.query<Decision>(
+      `SELECT ${fields} FROM vexel.order_decisions ORDER BY decided_at DESC,id DESC LIMIT 100`);
+    return { mode: "demo", orders: rows.map(receipt) };
+  }
+
   async lookup({ actor }: ApiContext, account: string, key: string) {
     if (!keyPattern.test(key)) throw new BadRequestException("Invalid request key");
     const { rows: [decision] } = await this.db.pool.query<Decision>(

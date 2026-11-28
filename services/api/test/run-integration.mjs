@@ -28,6 +28,7 @@ async function availablePort() {
 
 let temporary;
 let stop;
+let testExitCode = 1;
 try {
   let url = process.env.TEST_DATABASE_URL;
   if (!url) {
@@ -56,7 +57,7 @@ try {
     env: { ...process.env, DATABASE_URL: url, TRADING_MODE: "demo", DEMO_INVITATION_CODE: randomBytes(32).toString("hex") },
     stdio: "inherit",
   });
-  process.exitCode = await new Promise((resolve, reject) => {
+  testExitCode = await new Promise((resolve, reject) => {
     child.once("error", reject);
     child.once("exit", code => resolve(code ?? 1));
   });
@@ -66,3 +67,4 @@ try {
     await rm(temporary, { recursive: true, force: true });
   }
 }
+process.exit(testExitCode);

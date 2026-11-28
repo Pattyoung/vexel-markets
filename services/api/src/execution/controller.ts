@@ -27,3 +27,12 @@ export class OrderController {
     return this.orders.lookup(ctx, account, key);
   }
 }
+
+@Roles("operations", "auditor")
+@Controller("admin/orders")
+export class AdminOrdersController {
+  constructor(private readonly orders: OrderAdmission) {}
+
+  @Get()
+  recent() { return this.orders.recent(); }
+}

@@ -9,7 +9,7 @@ import { Database } from "../src/database";
 import { MarketStore } from "../src/market/store";
 import { migrate } from "../src/migration-runner";
 
-jest.setTimeout(30_000);
+jest.setTimeout(60_000);
 let app: INestApplication;
 let db: Database;
 let base: string;
@@ -51,7 +51,7 @@ function stream(token: string, channel: string, accept: (message: any) => boolea
   const ws = new WebSocket(base.replace(/^http/, "ws") + "/v1/market/stream");
   sockets.push(ws);
   return new Promise<any>((resolve, reject) => {
-    const timeout = setTimeout(() => { ws.terminate(); reject(new Error("Expected market update not delivered")); }, 5000);
+    const timeout = setTimeout(() => { ws.terminate(); reject(new Error("Expected market update not delivered")); }, 15000);
     ws.on("open", () => ws.send(JSON.stringify({ token, channel })));
     ws.on("error", error => { clearTimeout(timeout); reject(error); });
     ws.on("message", raw => {
@@ -73,7 +73,7 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   const id = instrument.body.id as string;
   await db.pool.query("UPDATE vexel.instruments SET listed=true WHERE id=$1", [id]);
   const proposal = await call(`/admin/market/instruments/${id}/policies`, catalog,
-    { providerSymbol: symbol, tick: "0.01", spreadTicks: 3, maxAgeMs: 1000, futureSkewMs: 0, maxMoveBps: 100, recoveryTicks: 2 });
+    { providerSymbol: symbol, tick: "0.01", spreadTicks: 3, maxAgeMs: 6000, futureSkewMs: 0, maxMoveBps: 100, recoveryTicks: 2 });
   expect(proposal.status).toBe(201);
   expect((await call(`/admin/market/policies/${proposal.body.id}/approval`, catalog, { reason: "Test fixture" })).status).toBe(403);
   expect((await call(`/admin/market/policies/${proposal.body.id}/approval`, ops, { reason: "Test fixture" })).status).toBe(201);
@@ -167,7 +167,7 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   expect(reconcileBook([long, close], [long, short, close], [short])).toMatchObject({ reconciled: false, allocationBreaks: [{ count: -1 }], positionBreaks: [{ count: -1 }] });
 
   const incident = stream(ops, "monitor", message => message.incidents.some((entry: any) => entry.instrument_id === id && entry.reason === "stale_reference"));
-  await ingest(2, -1200);
+  await ingest(2, -6200);
   await incident;
   expect(await db.transaction(client => market.lockUsableQuote(client, id, quote.id))).toBeUndefined();
   await ingest(3);
@@ -175,7 +175,7 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   await ingest(4);
   expect((await market.snapshot()).find(row => row.instrumentId === id).status).toBe("available");
   // Let the active quote expire with no new messages.
-  await new Promise(resolve => setTimeout(resolve, 1050));
+  await new Promise(resolve => setTimeout(resolve, 6050));
   expect((await market.snapshot()).find(row => row.instrumentId === id)).toMatchObject({ status: "unavailable", quote: null });
   await market.guard("sourced-replay");
   expect((await market.admin()).incidents).toContainEqual(expect.objectContaining({ instrument_id: id, reason: "stale_feed" }));

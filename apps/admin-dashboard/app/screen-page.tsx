@@ -1,5 +1,5 @@
 import { Button, Frame, type Screen } from "@vexel/ui";
-import { ScreenContent } from "@vexel/ui/screen-content";
+import { AdminWorkspace } from "@vexel/ui/demo-workspace";
 import { groups } from "../lib/screens";
 
 const trace: Record<string, { href: string; label: string }> = {
@@ -14,8 +14,8 @@ const trace: Record<string, { href: string; label: string }> = {
 export function ScreenPage({ screen, current }: { screen: Screen; current: string }) {
   const next = Object.hasOwn(trace, current) ? trace[current] : undefined;
   return <Frame label="Admin dashboard" groups={groups} current={current}>
-    <h1>{screen.title}</h1><p className="lead">{screen.description}</p>
+    <h1>{screen.title}</h1><p className="lead">Local demo · Staff access required</p>
     {next && <div className="section-gap"><Button asChild variant="outline"><a href={next.href}>{next.label}</a></Button></div>}
-    <ScreenContent screen={screen} />
+    <div className="section-gap"><AdminWorkspace page={current} /></div>
   </Frame>;
 }

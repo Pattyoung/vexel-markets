@@ -1,20 +1,13 @@
 import { expect, test } from "@playwright/test";
 
-test("review, confirm and close a demo trade from a narrow viewport", async ({ page }) => {
+test("a narrow terminal requires a backend session and hides fixture trading", async ({ page }) => {
+  test.setTimeout(90000);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
+  const sessionCheck = page.waitForResponse(response => response.url().endsWith("/api/demo/accounts"));
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  expect((await sessionCheck).status()).toBe(401);
   await expect(page.getByText("DEMO · Simulated data")).toBeVisible();
-  await expect(page.locator(".price-chart canvas").first()).toBeVisible();
-  await page.getByRole("button", { name: "1h", exact: true }).click();
-  await expect(page.getByRole("button", { name: "1h", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("button", { name: "Moving average" }).click();
-  await expect(page.getByRole("button", { name: "Moving average" })).toHaveAttribute("aria-pressed", "true");
-  await page.getByLabel("Quantity (base units)").fill("25");
-  await page.getByRole("button", { name: "Review order" }).click();
-  await expect(page.getByText("No open demo positions")).toBeVisible();
-  await page.getByRole("button", { name: "Confirm demo order" }).click();
-  await expect(page.getByText("Demo execution confirmed")).toBeVisible();
-  await page.getByRole("button", { name: "Close DEMO-P-1" }).click();
-  await page.getByRole("button", { name: "Confirm demo order" }).click();
-  await expect(page.getByRole("region", { name: "Closed trades" })).toContainText("DEMO-E-2");
+  await expect(page.getByRole("heading", { name: "Demo sign in" })).toBeVisible({ timeout: 15000 });
+  await expect(page.getByLabel("Demo email")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Submit demo order request" })).toHaveCount(0);
 });

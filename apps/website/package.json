@@ -2,8 +2,8 @@
   "name": "@vexel/website",
   "private": true,
   "scripts": {
-    "dev": "next dev --port 3100",
-    "start": "next start --port 3100",
+    "dev": "next dev --hostname 127.0.0.1 --port 3100",
+    "start": "next start --hostname 127.0.0.1 --port 3100",
     "build": "next build"
   },
   "dependencies": {

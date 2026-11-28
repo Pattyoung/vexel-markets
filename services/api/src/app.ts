@@ -10,7 +10,7 @@ import { requestContext } from "./context";
 import { Database } from "./database";
 import { LedgerService } from "./ledger";
 
-import { OrderController } from "./execution/controller";
+import { AdminOrdersController, OrderController } from "./execution/controller";
 import { OrderAdmission } from "./execution/admission";
 import { DealingBook } from "./dealing/book";
 import { DealingController } from "./dealing/controller";
@@ -21,7 +21,7 @@ import { MarketStore } from "./market/store";
 
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }])],
-  controllers: [IdentityController, CustomerController, AdminController, HealthController, MarketController, OrderController, DealingController, RiskController],
+  controllers: [IdentityController, CustomerController, AdminController, HealthController, MarketController, OrderController, DealingController, RiskController, AdminOrdersController],
   providers: [
     Database, AuthService, AccountsService, LedgerService, AdminService, MarketStore, MarketRuntime, OrderAdmission, DealingBook,
     { provide: APP_GUARD, useClass: ThrottlerGuard },

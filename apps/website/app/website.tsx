@@ -1,3 +1,4 @@
+import { DemoSignIn } from "@vexel/ui/demo-workspace";
 import { Brand, Button, DataTable, Panel, type Screen } from "@vexel/ui";
 import { PreviewForm } from "@vexel/ui/preview-form";
 import { ScreenContent } from "@vexel/ui/screen-content";
@@ -25,8 +26,8 @@ export function Website({ screen, current }: { screen: Screen; current: string }
         </section>
         <section className="section-gap"><h2>Explore currency pairs</h2><div className="section-gap"><ScreenContent screen={screen} /></div></section>
       </> : auth ? <section className="auth-layout">
-        <div className="auth-form"><span className="badge">Demo access</span><h1>{screen.title}</h1><p className="lead">{screen.description}</p>
-          {screen.fields && <PreviewForm fields={screen.fields} label="Review demo details" />}
+        <div className="auth-form"><span className="badge">Demo access</span><h1>{screen.title}</h1><p className="lead">Use a fictional identity in this local demo.</p>
+          <DemoSignIn register={current === "/registration"} />
           <div className="flow"><Button asChild variant="outline"><a href={current === "/login" ? "/registration" : "/login"}>{current === "/login" ? "Explore registration" : "Back to sign in"}</a></Button>{current === "/login" && <Button asChild variant="ghost"><a href={portal}>Open demo portal</a></Button>}</div>
         </div>
         <div className="auth-visual"><h2>Explore forex with virtual funds</h2><p className="lead">Practice reviewing quotes and orders in the browser terminal.</p><MarketPreview /></div>

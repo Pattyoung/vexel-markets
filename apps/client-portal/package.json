@@ -2,8 +2,8 @@
   "name": "@vexel/client-portal",
   "private": true,
   "scripts": {
-    "dev": "next dev --port 3101",
-    "start": "next start --port 3101",
+    "dev": "next dev --hostname 127.0.0.1 --port 3101",
+    "start": "next start --hostname 127.0.0.1 --port 3101",
     "build": "next build"
   },
   "dependencies": {

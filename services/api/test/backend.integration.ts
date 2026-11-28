@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 import type { INestApplication } from "@nestjs/common";
+import { demoProxy } from "../../../packages/ui/demo-proxy";
 import { createApp } from "../src/app";
 import { hashPassword, staffTotp } from "../src/auth";
 import { Database } from "../src/database";
@@ -21,6 +22,7 @@ beforeAll(async () => {
   await migrate(db.pool);
   await app.listen(0, "127.0.0.1");
   base = `${await app.getUrl()}/v1`;
+  process.env.DEMO_API_URL = base;
 });
 afterAll(async () => { await app?.close(); });
 
@@ -39,11 +41,23 @@ async function request(pathname: string, options: { method?: string; token?: str
 
 async function customer() {
   const email = `${randomUUID()}@example.test`;
-  const created = await request("/onboarding/registrations", { method: "POST", body: { email, password, displayName: "Synthetic Tester", invitation } });
+  function post(path: string, body: object) {
+    return demoProxy(new Request("http://localhost:3100/api/demo/" + path, {
+      method: "POST", headers: { Origin: "http://localhost:3100" }, body: JSON.stringify(body),
+    }), path.split("/"), "public");
+  }
+  const created = await post("onboarding/registrations", { email, password, displayName: "Synthetic Tester", invitation });
   expect(created.status).toBe(201);
-  const session = await request("/auth/login", { method: "POST", body: { email, password } });
+  const session = await post("auth/login", { email, password });
   expect(session.status).toBe(200);
-  return { ...created.body, token: session.body.token };
+  expect(await session.json()).toEqual({ role: "customer", mode: "demo" });
+  const cookie = session.headers.get("set-cookie")!;
+  expect(cookie).toContain("HttpOnly");
+  const sessionHeader = cookie.split(";")[0];
+  const portal = await demoProxy(new Request("http://localhost:3101/api/demo/accounts", { headers: { Cookie: sessionHeader } }), ["accounts"], "customer");
+  expect(portal.status).toBe(200);
+  expect((await demoProxy(new Request("http://localhost:3103/api/demo/admin/users", { headers: { Cookie: sessionHeader } }), ["admin","users"], "staff")).status).toBe(401);
+  return { ...await created.json(), token: sessionHeader.split("=")[1] };
 }
 
 async function staff(role: string) {

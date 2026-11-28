@@ -2,8 +2,8 @@
   "name": "@vexel/admin-dashboard",
   "private": true,
   "scripts": {
-    "dev": "next dev --port 3103",
-    "start": "next start --port 3103",
+    "dev": "next dev --hostname 127.0.0.1 --port 3103",
+    "start": "next start --hostname 127.0.0.1 --port 3103",
     "build": "next build"
   },
   "dependencies": {

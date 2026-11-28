@@ -1,6 +1,6 @@
 import { Frame } from "@vexel/ui";
-import { Terminal } from "./terminal";
+import { CustomerWorkspace } from "@vexel/ui/demo-workspace";
 
 export default function Page() {
-  return <Frame label="Trading terminal" dark><Terminal /></Frame>;
+  return <Frame label="Trading terminal" dark><CustomerWorkspace page="/" terminal /></Frame>;
 }

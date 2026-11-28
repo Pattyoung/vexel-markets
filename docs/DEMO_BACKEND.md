@@ -1,6 +1,6 @@
 # Demo backend
 
-The NestJS API implements identity, catalog and virtual-funds operations against PostgreSQL. It listens on loopback and requires TRADING_MODE=demo. The existing frontends continue to use their mock adapters. The optional sourced replay generates demo quotes after policy approval. See the [pricing policy](PRICING_POLICY.md) for setup and monitoring.
+The NestJS API implements identity, catalog and virtual-funds operations against PostgreSQL. It listens on loopback and requires TRADING_MODE=demo. The four frontends use the [integrated local demo](DEMO_INTEGRATION.md) for supported workflows. The optional sourced replay generates demo quotes after policy approval. See the [pricing policy](PRICING_POLICY.md) for setup and monitoring.
 
 ## Run locally
 

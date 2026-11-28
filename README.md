@@ -2,7 +2,7 @@
 
 Vexel Markets is the foundation for an international forex brokerage. The initial release is fully simulated. The broker is the internal counterparty to every execution, with external market data and broker-configured spreads. The model prohibits hedging and routing orders to external liquidity providers.
 
-This repository includes four independent Next.js frontends, a simulated NestJS backend and the design documents. All current frontend data is simulated. The browser-only mock confirms terminal fixture orders and resets on refresh.
+This repository includes four independent Next.js frontends, a simulated NestJS backend and the design documents. All current frontend data is simulated. The application entry points use the local demo API. Browser-only execution fixtures remain isolated from the integrated terminal.
 
 ## Repository layout
 
@@ -48,7 +48,7 @@ Use Node.js 20.9 or later and pnpm. Run the commands from the repository root.
 
 Set PLAYWRIGHT_CHANNEL=msedge to run browser tests with an installed Microsoft Edge. Set PLAYWRIGHT_REUSE_TERMINAL=1 when port 3102 already serves the terminal you want to test.
 
-In non-local deployments, configure NEXT_PUBLIC_PORTAL_URL and NEXT_PUBLIC_TERMINAL_URL at build time for the website and portal links. Keep this fixture workspace private. Public sign-in and security screens preview the future identity flow. Portal forms review fictional data locally and do not persist or send it. The admin screens read static fixtures. Pending orders, stop-loss, take-profit and calculated margin metrics require approved policies. This frontend does not connect to a production service.
+In non-local deployments, configure NEXT_PUBLIC_PORTAL_URL and NEXT_PUBLIC_TERMINAL_URL at build time for the website and portal links. Keep this fixture workspace private. Website sign-in, account workflows and staff readouts connect to the local backend. Use fictional identities and virtual funds. Pending orders, stop-loss, take-profit and calculated margin metrics require approved policies. This frontend does not connect to a production service.
 
 The terminal uses TradingView Lightweight Charts with attribution on the chart page. See the package LICENSE and NOTICE for distribution requirements.
 
@@ -58,4 +58,4 @@ The terminal uses TradingView Lightweight Charts with attribution on the chart p
 
 ## Demo backend
 
-See the [demo backend guide](docs/DEMO_BACKEND.md) for startup, migrations, API routes, PostgreSQL privileges and test commands.
+See the [integrated demo guide](docs/DEMO_INTEGRATION.md) for the four-app workflow. See the [demo backend guide](docs/DEMO_BACKEND.md) for startup, migrations, API routes, PostgreSQL privileges and test commands.

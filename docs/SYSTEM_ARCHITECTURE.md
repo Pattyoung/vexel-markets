@@ -69,3 +69,5 @@ Read [database design](DATABASE_SCHEMA.md), [API contracts](API_DOCUMENTATION.md
 The [demo backend](DEMO_BACKEND.md) uses local identity and owns virtual-funds postings in an isolated PostgreSQL schema until the engine and identity-provider integrations exist. The production-oriented authority and payment boundaries above apply to later integrations.
 
 The local market-data and pricing slice runs in the demo API. Its approved sourced replay, quote lineage, monitoring and execution guard are documented in the [pricing policy](PRICING_POLICY.md).
+
+See the [production integration plan](PRODUCTION_INTEGRATION_PLAN.md) for provider contracts, procurement evidence and independent launch gates.

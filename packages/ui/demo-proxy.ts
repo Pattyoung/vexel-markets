@@ -4,6 +4,11 @@ function allowed(mode: Mode, method: string, path: string) {
   if (method === "POST" && path === "auth/login") return true;
   if (method === "POST" && path === "auth/logout") return mode !== "public";
   if (mode === "public") return method === "POST" && path === "onboarding/registrations";
+  if (mode === "staff" && path==="admin/trade-automation") return method==="GET";
+  if (mode === "customer" && /^accounts\/[\da-f-]+\/automation(?:\/|$)/.test(path)) {
+    const tail=path.split("/").slice(3).join("/");
+    return method==="POST" ? !tail || /^[\da-f-]+\/(amend|cancel)$/.test(tail) : method==="GET" && !tail;
+  }
   if (mode === "customer" && /^accounts\/[\da-f-]+\/crypto\//.test(path)) {
     const action=path.split("/").slice(3).join("/");
     return method === "GET" ? /^(assets|deposits|withdrawals)$/.test(action)

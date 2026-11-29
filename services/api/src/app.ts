@@ -13,6 +13,8 @@ import { FinancingController, FinancingService } from "./financing";
 import { FinanceController, FxIngestion } from "./finance-controller";
 import { EntityAccountingController, PaymentEvidenceService } from "./entity-accounting";
 import { LedgerService } from "./ledger";
+import { TradeAutomation } from "./execution/automation";
+import { TradeAutomationController, TradeAutomationOperations } from "./execution/automation-controller";
 import { CryptoCustomerController, CryptoTreasuryController } from "./crypto/controller";
 import { CryptoFunding } from "./crypto/funding";
 import { CryptoWithdrawals } from "./crypto/withdrawals";
@@ -31,9 +33,9 @@ import { MarketStore } from "./market/store";
 
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }])],
-  controllers: [IdentityController, CustomerController, AdminController, HealthController, MarketController, OrderController, DealingController, RiskController, AdminOrdersController, TradingAuthorityController, FinanceController, FinancingController, RoundingController, EntityAccountingController, CryptoCustomerController, CryptoTreasuryController],
+  controllers: [IdentityController, CustomerController, AdminController, HealthController, MarketController, OrderController, DealingController, RiskController, AdminOrdersController, TradingAuthorityController, FinanceController, FinancingController, RoundingController, EntityAccountingController, CryptoCustomerController, CryptoTreasuryController, TradeAutomationController, TradeAutomationOperations],
   providers: [
-    Database, AuthService, AccountsService, LedgerService, AdminService, MarketStore, MarketRuntime, OrderAdmission, DealingBook, ExecutionWriter, TradingAuthority, GovernedExecution, FxIngestion, FinancingService, PaymentEvidenceService, CryptoFunding, CryptoWithdrawals,
+    Database, AuthService, AccountsService, LedgerService, AdminService, MarketStore, MarketRuntime, OrderAdmission, DealingBook, ExecutionWriter, TradingAuthority, GovernedExecution, FxIngestion, FinancingService, PaymentEvidenceService, CryptoFunding, CryptoWithdrawals, TradeAutomation,
     { provide: EXECUTION_POLICY, useExisting: GovernedExecution },
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: AccessGuard },

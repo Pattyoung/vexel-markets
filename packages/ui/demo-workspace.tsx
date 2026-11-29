@@ -164,7 +164,7 @@ export function CustomerWorkspace({ page, terminal = false }: { page: string; te
       <p>Virtual balance · {show(value.balance)} {show(value.currency)}</p>
       {terminal && <Readout data={valuations.data}>{state => {
         const mark = state.valuation as Row | null;
-        return mark ? <Records label="Portfolio valuation" rows={[{ ...state,...mark }]} fields={["realizedPnl","unrealizedPnl","equity","usedMargin","freeMargin"]} />
+        return mark ? <Records label="Portfolio valuation" rows={[{ ...state,...mark }]} fields={["realizedPnl","unrealizedPnl","equity","usedMargin","freeMargin","marginLevel"]} />
           : <p className="fine">Portfolio valuation is unavailable for this account.</p>;
       }}</Readout>}
     </>}</Readout></Panel>}
@@ -199,6 +199,7 @@ export function CustomerWorkspace({ page, terminal = false }: { page: string; te
           }}>{action === "accept" ? "Accept price" : "Reject offer"}</Button>)}
         </div>) : <State title="No outstanding requote offers" />;
       }}</Readout></Panel>}
+      {id && <AutomatedOrders key={id} account={id} post={post} />}
       {id && <Panel title="Order decisions"><Readout data={orders.data}>{value => <Records label="Order history" rows={rowsFrom(value, "decisions")} fields={["type", "side", "lots", "requestedPrice", "status", "reason"]} />}</Readout></Panel>}
     </> : id && <>
       {(page === "/deposits" || page === "/withdrawals") && <NativeFunding key={id+page} account={id}
@@ -220,6 +221,33 @@ export function CustomerWorkspace({ page, terminal = false }: { page: string; te
 }
 
 type Post = (path: string, payload: Row) => Promise<Row>;
+
+function AutomatedOrders({account,post}:{account:string;post:Post}) {
+  const root=`accounts/${account}/automation`;
+  const {data,reload}=useData(root,3000);
+  return <Panel title="Pending orders and position protection">
+    <ActionForm label="Save order or protection" fields={[
+      {name:"instrumentId",label:"Instrument ID"},{name:"side",label:"Execution side (buy or sell)",pattern:"buy|sell"},
+      {name:"kind",label:"Kind (limit, stop, stop_limit or protection)",pattern:"limit|stop|stop_limit|protection"},
+      {name:"lots",label:"Lots or none"},{name:"positionId",label:"Protected position ID or none"},
+      {name:"trigger",label:"Stop trigger or none"},{name:"limit",label:"Limit price or none"},
+      {name:"stopLoss",label:"Stop-loss or none"},{name:"takeProfit",label:"Take-profit or none"},
+      {name:"trail",label:"Trailing distance in price units or none"},{name:"expiresAt",label:"Expiry (ISO 8601) or none"},
+      {name:"id",label:"Instruction ID to amend or none"},{name:"revision",label:"Revision to amend or none"},
+    ]} run={async ({id,revision,...fields})=>{
+      const payload=Object.fromEntries(Object.entries(fields).filter(([,value])=>value!=="none"));
+      const result=id==="none" ? await post(root,payload) : await post(root+"/"+id+"/amend",{...payload,revision});
+      reload();return `Instruction ${show(result.status)} · ${show(result.id)}`;
+    }} />
+    <ActionForm label="Cancel instruction" fields={[{name:"id",label:"Instruction ID"},{name:"revision",label:"Current revision"}]}
+      run={async ({id,revision})=>{await post(root+"/"+id+"/cancel",{revision});reload();return "Instruction cancelled.";}} />
+    <Readout data={data}>{value=><>
+      <Records label="Automation instructions" rows={rowsFrom(value,"instructions")} fields={["id","instrument_id","position_id","kind","side","lots","sequence","status","reason","terms"]} />
+      <Records label="Instruction history" rows={rowsFrom(value,"events")} fields={["instruction_id","status","reason","quote_id","order_id","occurred_at"]} />
+      <Records label="Margin and stop-out history" rows={rowsFrom(value,"risk")} fields={["status","evidence","order_id","occurred_at"]} />
+    </>}</Readout>
+  </Panel>;
+}
 
 function NativeFunding({account,deposit,post,refresh}:{account:string;deposit:boolean;post:Post;refresh:()=>void}) {
   const root=`accounts/${account}/crypto/`;
@@ -317,6 +345,7 @@ export function AdminWorkspace({ page }: { page: string }) {
   const path = authority && filter ? `admin/trading-authority/instruments/${encodeURIComponent(filter)}` : positions && filter ? `admin/dealing/instruments/${encodeURIComponent(filter)}/${page === "/positions" ? "positions" : "history"}` : view.path;
   const { data, reload } = useData(path);
   const treasury = useData(page === "/deposits-and-withdrawals" ? "admin/crypto/withdrawals" : "");
+  const automation = useData(page === "/orders" || page === "/risk" ? "admin/trade-automation" : "",3000);
   const [withdrawalReview,setWithdrawalReview]=useState<Row>();
   if (data.status === 401) return <DemoSignIn staff done={reload} />;
   const keyList = authority && filter ? ["versions"] : positions && filter ? ["rows"] : view.keys;
@@ -325,6 +354,14 @@ export function AdminWorkspace({ page }: { page: string }) {
       void request("auth/logout", {}).then(reload, error => setSessionError(error.message));
     }}>Sign out</Button></div>
     {sessionError && <State title={sessionError} error />}
+    {(page === "/orders" || page === "/risk") && <Panel title="Trade automation">
+      <Readout data={automation.data}>{value=><>
+        <Records label="Worker health" rows={[value.worker as Row]} />
+        <Records label="Pending and protective instructions" rows={rowsFrom(value,"instructions")} fields={["id","account_id","instrument_id","kind","status","reason","order_id"]} />
+        <Records label="Automation events" rows={rowsFrom(value,"events")} fields={["instruction_id","status","reason","quote_id","order_id"]} />
+        <Records label="Account risk events" rows={rowsFrom(value,"risk")} fields={["account_id","status","evidence","order_id"]} />
+      </>}</Readout>
+    </Panel>}
     {page === "/deposits-and-withdrawals" && <Panel title="Native withdrawals · LOCAL TEST">
       <Readout data={treasury.data}>{value=><Records label="Native withdrawal queue" rows={rowsFrom(value,"withdrawals")}
         fields={["id","network","destination","atomic_units","reserved_amount","currency","status"]} />}</Readout>

@@ -10,6 +10,7 @@ import { FxIngestion } from "../src/finance-controller";
 import { PaymentEvidenceService, type VerifiedPayment } from "../src/entity-accounting";
 import { convert, financeVersion } from "../src/fx";
 import { GovernedExecution } from "../src/execution/governed";
+import { TradeAutomation } from "../src/execution/automation";
 import { MarketStore } from "../src/market/store";
 import { migrate } from "../src/migration-runner";
 
@@ -112,10 +113,10 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   let market = app.get(MarketStore);
   const epoch = randomUUID();
   const start = Date.now();
-  const ingest = async (n: number, offset = 0) => {
+  const ingest = async (n: number, offset = 0, moved=false) => {
     const now = Date.now();
-    const referenceBid = n>=7 ? "100.14" : "100.04";
-    const referenceAsk = n>=7 ? "100.16" : "100.06";
+    const referenceBid = moved ? "100.19" : n>=7 ? "100.14" : "100.04";
+    const referenceAsk = moved ? "100.21" : n>=7 ? "100.16" : "100.06";
     return market.ingest({
     provider: "sourced-replay", symbol, dataset: "synthetic-test-fixture", epoch, raw: { n, bid: referenceBid, ask: referenceAsk },
     sourceAt: new Date(start + n).toISOString(), receivedAt: now, replayAt: now + offset,
@@ -295,6 +296,7 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   expect((await call(path,token,open,randomUUID())).body.reason).toBe("execution_policy_unavailable");
   const entitlement = await propose("entitlement",{ ...feed,permission:"demo_execution",redistribution:true,maxAgeMs:6000 });
   const execution = await propose("execution",{ model:"instant",marketOrders:true,exactPrice:true,requote:true,requoteMs:5000,
+    automation:"executable_side_v1",automationMaxAdverse:"0.01",
     settlementRounding:"half_away_from_zero",customerOffset:"fixture_trade_offset",
     brokerSettlement:"fixture_trade_offset",brokerPnl:"fixture_dealing_pnl" });
   const risk = await propose("risk",{ fixedMarginPerLot:"100",maxAccountLots:"1",maxGrossLots:"20" });
@@ -323,6 +325,29 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   expect((await call(valuationPath,token)).body).toMatchObject({ balance:"49.7",usedMargin:"20",
     valuation:{ unrealizedPnl:"-0.6",equity:"49.1",freeMargin:"29.1",
       exposure:[{instrument:id,netLots:"0",grossLots:"0.2"}] } });
+  const automationPath=`/accounts/${account}/automation`;
+  const terms={instrumentId:id,kind:"limit",side:"buy",lots:"0.01",limit:"99.00"};
+  const pendingKey=randomUUID();
+  const pending=await call(automationPath,token,terms,pendingKey);
+  expect(pending.body).toMatchObject({status:"working"});
+  expect((await call(automationPath,token,terms,pendingKey)).body).toEqual(pending.body);
+  const amendment=await call(automationPath+"/"+pending.body.id+"/amend",token,
+    {...terms,limit:"99.50",revision:pending.body.sequence},randomUUID());
+  expect(amendment.body).toMatchObject({reason:"amended"});
+  expect((await call(automationPath+"/"+pending.body.id+"/cancel",token,{revision:amendment.body.sequence},randomUUID())).body)
+    .toMatchObject({status:"cancelled"});
+  const armed=await call(automationPath,token,{...terms,kind:"stop_limit",trigger:"100.15",limit:"100.15"},randomUUID());
+  const automation=app.get(TradeAutomation);
+  await Promise.all([automation.activate(armed.body.id),automation.activate(armed.body.id)]);
+  expect((await call(automationPath,token)).body.instructions).toContainEqual(expect.objectContaining({id:armed.body.id,status:"armed"}));
+  const automationAccount=(await call("/accounts",token,{currency:"USD"})).body.id;
+  await call(`/accounts/${automationAccount}/deposits`,token,{currency:"USD",amount:"10"},randomUUID());
+  const automaticPath=`/accounts/${automationAccount}/automation`;
+  const autoOrder=await call(automaticPath,token,{...terms,limit:"100.16"},randomUUID());
+  await Promise.all([automation.activate(autoOrder.body.id),automation.activate(autoOrder.body.id)]);
+  expect((await call(automaticPath,token)).body.instructions).toContainEqual(expect.objectContaining({id:autoOrder.body.id,status:"filled"}));
+  expect((await db.pool.query(`SELECT count(*)::int AS count FROM vexel.order_decisions WHERE request_key=$1`,
+    ["instruction:"+autoOrder.body.id])).rows[0].count).toBe(1);
   const second = await call(path,token,open,randomUUID());
   const expiredId = second.body.requote.id;
   const withdrawn = await call(`/accounts/${account}/withdrawals`,token,{ currency:"USD",amount:"1" },randomUUID());
@@ -672,4 +697,42 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   expect([...nets.values()]).toEqual([...nets.values()].map(()=>0n));
   expect((await call("/admin/entity-accounting/other-entity/trial-balance",finance)).body.rows).toHaveLength(4);
   expect((await call("/admin/entity-accounting/other-entity/reconciliation",finance)).body).toMatchObject({reconciled:true,exceptions:[]});
+  market=app.get(MarketStore);
+  await ingest(17);
+  await ingest(18);
+  const protectionQuote=(await market.snapshot()).find(row=>row.instrumentId===id)?.quote;
+  const protectedTrade=await call(tradingEndpoint+"/orders",token,{...chargeOrder,quoteId:protectionQuote.id},randomUUID());
+  expect(protectedTrade.body.status).toBe("filled");
+  const entityInstructions=tradingEndpoint+"/automation";
+  const protective=await call(entityInstructions,token,{instrumentId:id,kind:"protection",side:"sell",
+    positionId:protectedTrade.body.positionId,stopLoss:"100.10",takeProfit:"100.18",trail:"0.05"},randomUUID());
+  expect(protective.body.status).toBe("working");
+  const daemon=app.get(TradeAutomation);
+  await ingest(19,0,true);
+  await Promise.all([daemon.activate(protective.body.id),daemon.activate(protective.body.id)]);
+  expect((await call(entityInstructions,token)).body.instructions)
+    .toContainEqual(expect.objectContaining({id:protective.body.id,status:"filled",reason:"take_profit"}));
+  const expiry=await call(entityInstructions,token,{...terms,expiresAt:new Date(Date.now()+600).toISOString()},randomUUID());
+  expect(expiry.body.status).toBe("working");
+  await new Promise(resolve=>setTimeout(resolve,700));
+  await daemon.activate(expiry.body.id);
+  expect((await call(entityInstructions,token)).body.instructions)
+    .toContainEqual(expect.objectContaining({id:expiry.body.id,status:"expired"}));
+  const automatedRisk=await propose("risk",{fixedMarginPerLot:"1000",maxAccountLots:"1",maxGrossLots:"20",marginCurrency:"JPY",
+    automation:"liquidation_v1",unavailableValuation:"hold",marginCallPercent:"20000",stopOutPercent:"15000",
+    liquidationPriority:"oldest_first"});
+  expect((await transition(automatedRisk,"review",finance)).status).toBe(201);
+  expect((await transition(japanRisk,"retire",ops)).status).toBe(201);
+  expect((await transition(automatedRisk,"activate",ops)).status).toBe(201);
+  await ingest(20);
+  await ingest(21);
+  const riskQuote=(await market.snapshot()).find(row=>row.instrumentId===id)?.quote;
+  const riskTrade=await call(tradingEndpoint+"/orders",token,{...chargeOrder,quoteId:riskQuote.id},randomUUID());
+  expect(riskTrade.body).toMatchObject({status:"filled"});
+  await Promise.all([daemon.monitorRisk(trading),daemon.monitorRisk(trading)]);
+  const scan=await call(tradingEndpoint+"/automation",token);
+  expect(scan.body.risk).toContainEqual(expect.objectContaining({status:"stop_out",order_id:expect.any(String)}));
+  expect((await call(tradingEndpoint+"/positions",token)).body.positions).toEqual([]);
+  expect((await db.pool.query("SELECT count(*)::int AS count FROM vexel.execution_fills WHERE position_id=$1",[riskTrade.body.positionId])).rows[0].count).toBe(2);
+  expect((await call(reports+"/reconciliation",finance)).body).toMatchObject({reconciled:true,exceptions:[]});
 });

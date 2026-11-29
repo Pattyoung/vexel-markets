@@ -10,6 +10,11 @@ const uuid = new ParseUUIDPipe({ version: "4" });
 export class OrderController {
   constructor(private readonly orders: OrderAdmission) {}
 
+  @Get("positions")
+  positions(@Context() ctx: ApiContext, @Param("accountId", uuid) account: string) {
+    return this.orders.positions(ctx, account);
+  }
+
   @Post("orders")
   submit(@Context() ctx: ApiContext, @Param("accountId", uuid) account: string,
     @Headers("idempotency-key") key: string | undefined, @Body() input: OrderDto) {

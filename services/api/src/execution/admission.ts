@@ -202,6 +202,18 @@ export class OrderAdmission {
     });
   }
 
+  async positions({actor}: ApiContext,account: string) {
+    const {rows}=await this.db.pool.query(`SELECT p.position_id AS "positionId",p.instrument_id AS "instrumentId",
+      i.symbol,p.contract_version AS "contractVersion",p.remaining_lots::text AS "signedLots",
+      CASE WHEN p.remaining_lots>0 THEN 'buy' ELSE 'sell' END AS side,
+      abs(p.remaining_lots)::text AS lots,p.remaining_margin::text AS "usedMargin",opening.price::text AS "entryPrice"
+      FROM vexel.execution_positions p JOIN vexel.instruments i ON i.id=p.instrument_id
+      JOIN vexel.execution_fills opening ON opening.position_id=p.position_id AND opening.position_version=1
+      JOIN vexel.trading_accounts a ON a.id=p.account_id JOIN vexel.customers c ON c.id=a.customer_id
+      WHERE p.account_id=$1 AND c.user_id=$2 AND p.remaining_lots<>0 ORDER BY p.position_id LIMIT 100`,[account,actor.id]);
+    return {mode:"demo",positions:rows};
+  }
+
   async recent() {
     const { rows } = await this.db.pool.query<Decision>(
       `SELECT ${readFields} FROM vexel.order_decisions ORDER BY decided_at DESC,id DESC LIMIT 100`);

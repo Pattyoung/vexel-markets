@@ -21,6 +21,14 @@ test("prices a new bid and ask on the tick grid only after validated recovery", 
   expect(second.state.status).toBe("available");
 });
 
+test("bounds the reference spread by the approved floor and cap", () => {
+  const variable={...policy,maxSpreadTicks:6};
+  const first=price(variable,unavailable("startup"),tick(0),time);
+  const widened=price(variable,first.state,tick(1,{bid:"100.01",ask:"100.09"}),time+1);
+  expect(widened.quote).toMatchObject({bid:"100.02",ask:"100.08"});
+  expect(price(variable,widened.state,tick(2),time+2).quote).toMatchObject({bid:"100.03",ask:"100.06"});
+});
+
 test.each([
   [{ bid: "101" }, "invalid_bid_ask"],
   [{ ask: "1e2" }, "invalid_bid_ask"],

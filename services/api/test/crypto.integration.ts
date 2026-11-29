@@ -206,7 +206,13 @@ function mintFixture() {
   expect((await call("/transfers",clients[0],{sourceId:accounts[0],destinationId:trading.body.id,currency:"CAD",amount:"90"},randomUUID())).status).toBe(409);
   const decision="/admin/crypto/withdrawals/"+request.body.id+"/decision";
   expect((await call(decision,clients[0],{decision:"approved"})).status).toBe(403);
-  expect((await call(decision,ops,{decision:"approved"})).body.status).toBe("approved");
+  expect((await call(decision,ops,{decision:"approved"})).status).toBe(409);
+  const review=await call("/admin/crypto/withdrawals/"+request.body.id+"/review",ops,{});
+  expect(review.body).toMatchObject({units:withdrawal.units,destination:destination.toLowerCase(),reviewId:expect.any(String),
+    unsigned:expect.any(String),fee:expect.any(String)});
+  expect(signatures).toBe(0);
+  expect((await call(decision,ops,{decision:"approved",reviewId:randomUUID()})).status).toBe(409);
+  expect((await call(decision,ops,{decision:"approved",reviewId:review.body.reviewId})).body.status).toBe("approved");
   await expect(service.process(request.body.id,{sign:async()=>{throw new Error("Fixture signer refused");}})).rejects.toThrow("Fixture signer refused");
   await app.close();
   app=await createApp();

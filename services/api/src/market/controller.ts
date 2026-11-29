@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post } from "@nestjs/common";
-import { IsInt, IsString, Length, Matches, Max, Min } from "class-validator";
+import { IsInt, IsOptional, IsString, Length, Matches, Max, Min } from "class-validator";
 import { Roles } from "../auth";
 import { Context, type ApiContext } from "../context";
 import { ReasonDto } from "../dto";
@@ -12,6 +12,7 @@ class ProposalDto {
   @IsString() @Length(1, 64) @Matches(/^[\x21-\x7e]+$/) providerSymbol!: string;
   @IsString() @Matches(decimalPattern) tick!: string;
   @IsInt() @Min(1) @Max(1000000) spreadTicks!: number;
+  @IsOptional() @IsInt() @Min(1) @Max(1000000) maxSpreadTicks?: number;
   @IsInt() @Min(1) @Max(86400000) maxAgeMs!: number;
   @IsInt() @Min(0) @Max(86400000) futureSkewMs!: number;
   @IsInt() @Min(1) @Max(10000) maxMoveBps!: number;

@@ -25,3 +25,5 @@ The service locks the actor, customer and account before reading the idempotency
 - Engineering agrees the atomic fill, position, journal, audit and outbox boundary. Only a committed transaction may confirm execution.
 
 See the [decision register](open-decisions.md), [trading rules](TRADING_RULES.md) and [pricing policy](PRICING_POLICY.md). The existing browser fixture remains separate from backend execution.
+
+The terminal reads authoritative open positions through GET /v1/accounts/:accountId/positions. It submits partial or full closes as opposite-side orders against the displayed executable quote, using the existing order, requote and accounting path.

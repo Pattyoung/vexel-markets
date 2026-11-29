@@ -1,6 +1,7 @@
 export interface Policy {
   tick: string;
   spreadTicks: number;
+  maxSpreadTicks?: number | null;
   maxAgeMs: number;
   futureSkewMs: number;
   maxMoveBps: number;
@@ -82,7 +83,13 @@ export function price(policy: Policy, previous: FeedState, tick: Observation, no
 
   const step = atoms(policy.tick);
   if (!step) return reject("invalid_policy");
-  const width = step * BigInt(policy.spreadTicks);
+  let ticks=BigInt(policy.spreadTicks);
+  if (policy.maxSpreadTicks!=null) {
+    const referenceTicks=(ask-bid+step-1n)/step;
+    const maximum=BigInt(policy.maxSpreadTicks);
+    if (referenceTicks>ticks) ticks=referenceTicks>maximum ? maximum : referenceTicks;
+  }
+  const width = step * ticks;
   if (width >= mid) return reject("invalid_broker_price");
   const brokerBid = ((mid - width) / (2n * step)) * step;
   const brokerAsk = brokerBid + width;

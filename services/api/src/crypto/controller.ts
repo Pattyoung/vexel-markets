@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Headers, NotFoundException, Param, ParseUUIDPipe, Post, ServiceUnavailableException } from "@nestjs/common";
-import { IsIn, IsString, IsUUID, Length, Matches } from "class-validator";
+import { IsIn, IsOptional, IsString, IsUUID, Length, Matches } from "class-validator";
 import { Roles } from "../auth";
 import { Context, type ApiContext } from "../context";
 import { audit, Database, lockActor } from "../database";
@@ -15,7 +15,10 @@ class WithdrawalInput extends AssetInput {
   @Matches(/^0x[0-9a-fA-F]{40}$/) destination!:string;
   @Matches(unitsPattern) units!:string;
 }
-class DecisionInput { @IsIn(["approved","rejected"]) decision!:"approved"|"rejected"; }
+class DecisionInput {
+  @IsIn(["approved","rejected"]) decision!:"approved"|"rejected";
+  @IsOptional() @IsUUID("4") reviewId?:string;
+}
 class PauseInput { @IsString() @Length(5,300) reason!:string; }
 class ScanInput { @Matches(networkPattern) network!:string; @Matches(/^(?:0|[1-9][0-9]{0,17})$/) height!:string; }
 
@@ -71,7 +74,13 @@ export class CryptoTreasuryController {
   @Roles("operations")
   @Post("withdrawals/:id/decision")
   decide(@Context() ctx:ApiContext,@Param("id",uuid) id:string,@Body() input:DecisionInput) {
-    return this.withdrawals.decide(ctx,id,input.decision);
+    return this.withdrawals.decide(ctx,id,input.decision,input.reviewId);
+  }
+
+  @Roles("operations")
+  @Post("withdrawals/:id/review")
+  review(@Context() ctx:ApiContext,@Param("id",uuid) id:string) {
+    return this.withdrawals.review(id,ctx);
   }
 
   @Roles("operations")

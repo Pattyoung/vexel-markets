@@ -47,3 +47,5 @@ All routes are under /v1 and use a demo bearer session. Staff roles are explaine
 Browser WebSocket origins are configurable with MARKET_WS_ORIGINS. Local terminal origins are allowed by default. Send the bearer token in the first message rather than as part of the URL. The server checks session and role before each update and closes unauthorized streams. Stream messages are snapshots, not guaranteed delivery of each tick. Reconnect obtains fresh state.
 
 Run the API unit and integration suites from the [demo backend guide](DEMO_BACKEND.md). Approve actual replay input and settings before use.
+
+Migration 016 supports an optional approved maxSpreadTicks on the existing versioned pricing proposal. With a cap, executable width follows the reference spread rounded up to the instrument tick, bounded by spreadTicks and maxSpreadTicks. Existing policies retain fixed width. Source quotes and approval references remain linked to every executable quote.

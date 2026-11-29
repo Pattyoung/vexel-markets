@@ -246,14 +246,20 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   expect(accepted.body.executionId).toEqual(expect.any(String));
   expect(declined.body.executionId).toBeNull();
   const positionId = accepted.body.positionId;
+  const positionsPath = `/accounts/${account}/positions`;
+  expect((await call(positionsPath, token)).body.positions).toContainEqual(expect.objectContaining({
+    positionId, side: "buy", entryPrice: "100.06",
+  }));
   const { rows: [openState] } = await db.pool.query(
     "SELECT trim_scale(used_margin)::text AS margin FROM vexel.trade_account_totals WHERE account_id=$1", [account]);
   expect(openState.margin).toBe("50");
   const sell = { ...open, positionId, side: "sell", requestedPrice: "100.03" };
   const partial = await call(path, token, { ...sell, lots: "0.04" }, randomUUID());
   expect(partial.body).toMatchObject({ status: "filled", positionId, executedPrice: "100.03" });
+  expect((await call(positionsPath, token)).body.positions).toContainEqual(expect.objectContaining({positionId,lots:"0.06"}));
   const closed = await call(path, token, { ...sell, lots: "0.06" }, randomUUID());
   expect(closed.body).toMatchObject({ status: "filled", positionId, executedPrice: "100.03" });
+  expect((await call(positionsPath, token)).body.positions).toEqual([]);
   const { rows: [totals] } = await db.pool.query(`
     SELECT b.balance::text,t.realized_pnl::text,trim_scale(t.used_margin)::text AS used_margin
     FROM vexel.account_balances b JOIN vexel.trade_account_totals t USING (account_id) WHERE account_id=$1`, [account]);

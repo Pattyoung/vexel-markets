@@ -12,7 +12,7 @@ const validDate = (value: number) => Number.isFinite(new Date(value).getTime()) 
 
 type Head = Policy & { instrument_id: string; policy_id: string; provider: string; provider_symbol: string; state: FeedState };
 export type PolicyProposal = Policy & { providerSymbol: string };
-const headFields = `h.instrument_id,h.policy_id,h.provider,h.provider_symbol,h.state,p.tick,p.spread_ticks AS "spreadTicks",
+const headFields = `h.instrument_id,h.policy_id,h.provider,h.provider_symbol,h.state,p.tick,p.spread_ticks AS "spreadTicks",p.max_spread_ticks AS "maxSpreadTicks",
   p.max_age_ms AS "maxAgeMs",p.future_skew_ms AS "futureSkewMs",p.max_move_bps AS "maxMoveBps",p.recovery_ticks AS "recoveryTicks"`;
 
 @Injectable()
@@ -20,16 +20,16 @@ export class MarketStore {
   constructor(private readonly db: Database) {}
 
   async propose(context: ApiContext, instrument: string, input: PolicyProposal) {
-    if (!atoms(input.tick) || input.futureSkewMs >= input.maxAgeMs) throw new BadRequestException("Invalid tick or timestamp policy");
+    if ((input.maxSpreadTicks!=null && input.maxSpreadTicks<input.spreadTicks) || !atoms(input.tick) || input.futureSkewMs >= input.maxAgeMs) throw new BadRequestException("Invalid tick or timestamp policy");
     return this.db.transaction(async client => {
       await lockActor(client, context.actor);
       if (!(await client.query("SELECT id FROM vexel.instruments WHERE id=$1", [instrument])).rowCount) throw new NotFoundException("Instrument not found");
       const id = randomUUID();
       await client.query(`INSERT INTO vexel.price_policies
-        (id,instrument_id,provider,provider_symbol,tick,spread_ticks,max_age_ms,future_skew_ms,max_move_bps,recovery_ticks,proposed_by)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+        (id,instrument_id,provider,provider_symbol,tick,spread_ticks,max_age_ms,future_skew_ms,max_move_bps,recovery_ticks,proposed_by,max_spread_ticks)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
       [id, instrument, replayProvider, input.providerSymbol, input.tick, input.spreadTicks, input.maxAgeMs, input.futureSkewMs,
-        input.maxMoveBps, input.recoveryTicks, context.actor.id]);
+        input.maxMoveBps, input.recoveryTicks, context.actor.id,input.maxSpreadTicks ?? null]);
       await audit(client, context.actor.id, "pricing.propose", "instrument", instrument, context.correlation, { policyId: id, ...input });
       return { id, mode: "demo", status: "proposed" };
     });

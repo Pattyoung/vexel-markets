@@ -139,6 +139,7 @@ export function CustomerWorkspace({ page, terminal = false }: { page: string; te
   const offers = useData(id && terminal ? `accounts/${id}/requotes` : "");
   const cash = useData(id && !terminal ? `accounts/${id}/transactions` : "");
   const orders = useData(id && terminal ? `accounts/${id}/orders` : "");
+  const positions = useData(id && terminal ? `accounts/${id}/positions` : "");
   const market = useData(terminal && accounts.data.value ? "market/snapshot" : "", 2000);
   const { send: post, unresolved, retry } = useRetryablePost();
   const [notice, setNotice] = useState("");
@@ -168,14 +169,33 @@ export function CustomerWorkspace({ page, terminal = false }: { page: string; te
       }}</Readout>}
     </>}</Readout></Panel>}
     {terminal ? <>
-      <Panel title="Sourced replay quotes"><Readout data={market.data}>{value => <MarketOrders instruments={rowsFrom(value, "instruments")} account={id} post={post} refresh={() => { orders.reload(); offers.reload(); valuations.reload(); }} />}</Readout></Panel>
+      <Panel title="Sourced replay quotes"><Readout data={market.data}>{value => <MarketOrders instruments={rowsFrom(value, "instruments")} account={id} post={post} refresh={() => { orders.reload(); offers.reload(); valuations.reload(); positions.reload(); }} />}</Readout></Panel>
+      {id && <Panel title="Open positions"><Readout data={positions.data}>{value=>{
+        const open=rowsFrom(value,"positions");
+        return <>
+          <Records label="Open positions" rows={open} fields={["positionId","symbol","side","lots","entryPrice","usedMargin"]} />
+          {open.length>0 && <ActionForm label="Submit exact-price close" fields={[
+            {name:"positionId",label:"Position ID"},{name:"lots",label:"Volume to close (lots)",pattern:"[0-9]+([.][0-9]{1,10})?"},
+          ]} run={async ({positionId,lots})=>{
+            const position=open.find(row=>row.positionId===positionId);
+            const instrument=rowsFrom(market.data.value ?? {},"instruments").find(row=>row.instrumentId===position?.instrumentId);
+            const quote=instrument?.quote as Row | undefined;
+            if (!position || !quote || Date.parse(String(quote.validUntil))<=Date.now()) throw new Error("No current executable close quote.");
+            const side=position.side==="buy" ? "sell" : "buy";
+            const result=await post(`accounts/${id}/orders`,{instrumentId:position.instrumentId,positionId,
+              quoteId:quote.id,type:"market",side,lots,requestedPrice:side==="buy" ? quote.ask : quote.bid});
+            positions.reload();orders.reload();offers.reload();valuations.reload();risk.reload();
+            return `Close decision · ${show(result.status)} · ${show(result.reason)}`;
+          }} />}
+        </>;
+      }}</Readout></Panel>}
       {id && <Panel title="Requote offers"><Readout data={offers.data}>{value => {
         const outstanding = rowsFrom(value,"offers").filter(row => row.status === "offered");
         return outstanding.length ? outstanding.map(row => <div className="flow" key={String(row.id)}>
           <span>{show(row.side)} · {show(row.lots)} lots · {show(row.price)} · expires {show(row.expiresAt)}</span>
           {["accept","reject"].map(action => <Button key={action} variant="outline" disabled={unresolved} onClick={() => {
             void post(`accounts/${id}/requotes/${row.id}/${action}`, {}).then(result => setNotice(`Requote result · ${show(result.status)}`),
-              error => setNotice(error.message)).finally(() => { offers.reload(); orders.reload(); valuations.reload(); risk.reload(); });
+              error => setNotice(error.message)).finally(() => { offers.reload(); orders.reload(); valuations.reload(); risk.reload(); positions.reload(); });
           }}>{action === "accept" ? "Accept price" : "Reject offer"}</Button>)}
         </div>) : <State title="No outstanding requote offers" />;
       }}</Readout></Panel>}
@@ -297,6 +317,7 @@ export function AdminWorkspace({ page }: { page: string }) {
   const path = authority && filter ? `admin/trading-authority/instruments/${encodeURIComponent(filter)}` : positions && filter ? `admin/dealing/instruments/${encodeURIComponent(filter)}/${page === "/positions" ? "positions" : "history"}` : view.path;
   const { data, reload } = useData(path);
   const treasury = useData(page === "/deposits-and-withdrawals" ? "admin/crypto/withdrawals" : "");
+  const [withdrawalReview,setWithdrawalReview]=useState<Row>();
   if (data.status === 401) return <DemoSignIn staff done={reload} />;
   const keyList = authority && filter ? ["versions"] : positions && filter ? ["rows"] : view.keys;
   return <div className="stack">
@@ -307,10 +328,27 @@ export function AdminWorkspace({ page }: { page: string }) {
     {page === "/deposits-and-withdrawals" && <Panel title="Native withdrawals · LOCAL TEST">
       <Readout data={treasury.data}>{value=><Records label="Native withdrawal queue" rows={rowsFrom(value,"withdrawals")}
         fields={["id","network","destination","atomic_units","reserved_amount","currency","status"]} />}</Readout>
-      <ActionForm label="Record manual withdrawal decision" fields={[
-        {name:"id",label:"Withdrawal ID"},{name:"decision",label:"Approve or reject",pattern:"approved|rejected"},
-      ]} run={async ({id,decision})=>{
-        const result=await request(`admin/crypto/withdrawals/${encodeURIComponent(id)}/decision`,{decision});
+      <ActionForm label="Prepare exact withdrawal review" fields={[{name:"id",label:"Withdrawal ID"}]}
+        run={async ({id})=>{
+          setWithdrawalReview(undefined);
+          setWithdrawalReview(await request(`admin/crypto/withdrawals/${encodeURIComponent(id)}/review`,{}));
+          return "Check the network, recipient, amount and maximum fee before approving.";
+        }} />
+      {withdrawalReview && <>
+        <Records label="Exact withdrawal review" rows={[withdrawalReview]}
+          fields={["customerId","accountId","assetVersion","network","chainId","destination","units","fee","from","nonce",
+            "gasLimit","gasPrice","transactionTo","transactionValue","transactionData"]} />
+        <ActionForm label="Approve this exact withdrawal" fields={[{name:"confirmation",label:"Type APPROVE",pattern:"APPROVE"}]}
+          run={async ()=>{
+            const result=await request(`admin/crypto/withdrawals/${withdrawalReview.id}/decision`,{
+              decision:"approved",reviewId:withdrawalReview.reviewId,
+            });
+            treasury.reload();setWithdrawalReview(undefined);return `Withdrawal ${show(result.status)}`;
+          }} />
+      </>}
+      <ActionForm label="Reject withdrawal" fields={[{name:"id",label:"Withdrawal ID"}]} run={async ({id})=>{
+        const result=await request(`admin/crypto/withdrawals/${encodeURIComponent(id)}/decision`,{decision:"rejected"});
+        setWithdrawalReview(undefined);
         treasury.reload();return `Withdrawal ${show(result.status)}`;
       }} />
       <ActionForm label="Process approved withdrawal" fields={[{name:"id",label:"Approved withdrawal ID"}]}
@@ -354,15 +392,17 @@ export function AdminWorkspace({ page }: { page: string }) {
     {page === "/spreads" && data.status !== 401 && <div className="stack">
       <Panel title="Propose demo spread · Catalog role"><ActionForm label="Propose policy" fields={[
         { name: "instrument", label: "Instrument ID" }, { name: "providerSymbol", label: "Replay source symbol" },
-        { name: "tick", label: "Approved price tick" }, { name: "spreadTicks", label: "Approved total spread in ticks" },
+        { name: "tick", label: "Approved price tick" }, { name: "spreadTicks", label: "Approved spread floor in ticks" },
+        { name: "maxSpreadTicks", label: "Approved spread cap in ticks (0 for fixed width)", pattern:"[0-9]+" },
         { name: "maxAgeMs", label: "Approved maximum quote age in milliseconds" },
         { name: "futureSkewMs", label: "Approved future timestamp tolerance in milliseconds" },
         { name: "maxMoveBps", label: "Approved maximum midpoint move in basis points" },
         { name: "recoveryTicks", label: "Approved consecutive recovery observations" },
       ]} run={async values => {
-        const { instrument, providerSymbol, tick, ...rules } = values;
+        const { instrument, providerSymbol, tick, maxSpreadTicks, ...rules } = values;
         const result = await request(`admin/market/instruments/${encodeURIComponent(instrument)}/policies`, {
           providerSymbol, tick, ...Object.fromEntries(Object.entries(rules).map(([key, value]) => [key, Number(value)])),
+          ...(Number(maxSpreadTicks)>0 ? {maxSpreadTicks:Number(maxSpreadTicks)} : {}),
         });
         return `Proposal recorded · ${show(result.id)}`;
       }} /></Panel>

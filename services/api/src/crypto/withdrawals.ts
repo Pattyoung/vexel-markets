@@ -66,34 +66,50 @@ export class CryptoWithdrawals {
     });
   }
 
-  decide(ctx:ApiContext,id:string,decision:"approved"|"rejected") {
+  decide(ctx:ApiContext,id:string,decision:"approved"|"rejected",reviewId?:string) {
     if (ctx.actor.role!=="operations") throw new NotFoundException("Withdrawal unavailable");
     return this.db.transaction(async client=>{
       await lockActor(client,ctx.actor);
       const {rows:[request]}=await client.query("SELECT actor_id FROM vexel.crypto_withdrawals WHERE id=$1 FOR UPDATE",[id]);
       if (!request) throw new NotFoundException("Withdrawal not found");
       if (request.actor_id===ctx.actor.id) throw new ConflictException("Requester cannot approve a withdrawal");
-      const {rows:[existing]}=await client.query("SELECT decision FROM vexel.crypto_withdrawal_decisions WHERE withdrawal_id=$1",[id]);
-      if (existing && existing.decision!==decision) throw new ConflictException("Withdrawal already has a decision");
+      const {rows:[existing]}=await client.query("SELECT decision,review_id FROM vexel.crypto_withdrawal_decisions WHERE withdrawal_id=$1",[id]);
+      if (existing && (existing.decision!==decision || (decision==="approved" && existing.review_id!==reviewId))) throw new ConflictException("Withdrawal already has a decision");
+      if (decision==="approved" && (!reviewId || !(await client.query(
+        "SELECT 1 FROM vexel.crypto_signing_intents WHERE withdrawal_id=$1 AND review_id=$2",[id,reviewId])).rowCount)) {
+        throw new ConflictException("Review and approve the exact transaction first");
+      }
       if (!existing) {
-        await client.query("INSERT INTO vexel.crypto_withdrawal_decisions (withdrawal_id,actor_id,decision) VALUES ($1,$2,$3)",[id,ctx.actor.id,decision]);
-        await audit(client,ctx.actor.id,"crypto.withdrawal_"+decision,"crypto_withdrawal",id,ctx.correlation);
+        await client.query("INSERT INTO vexel.crypto_withdrawal_decisions (withdrawal_id,actor_id,decision,review_id) VALUES ($1,$2,$3,$4)",[id,ctx.actor.id,decision,decision==="approved" ? reviewId : null]);
+        await audit(client,ctx.actor.id,"crypto.withdrawal_"+decision,"crypto_withdrawal",id,ctx.correlation,{reviewId});
       }
       return {id,status:decision,mode:"local_test"};
     });
   }
 
   // Invoke only from a configured treasury worker with an isolated signing boundary.
-  async process(id:string,signer:SigningBoundary,ctx?:ApiContext) {
-    const prepared=await this.db.transaction(async client=>{
+  async review(id:string,ctx:ApiContext) {
+    const {chain,...review}=await this.prepare(id,ctx,false);
+    const transaction=Transaction.from(review.unsigned);
+    return {id,network:chain.policy.network,...review,chainId:transaction.chainId.toString(),
+      gasLimit:transaction.gasLimit.toString(),gasPrice:transaction.gasPrice?.toString(),
+      transactionTo:transaction.to,transactionValue:transaction.value.toString(),transactionData:transaction.data,mode:"local_test"};
+  }
+
+  private prepare(id:string,ctx:ApiContext|undefined,requireApproval:boolean) {
+    return this.db.transaction(async client=>{
       if (ctx) {
         if (ctx.actor.role!=="operations") throw new NotFoundException("Withdrawal unavailable");
         await lockActor(client,ctx.actor);
       }
-      const {rows:[request]}=await client.query(`SELECT w.*,w.atomic_units::text,a.entity
-        FROM vexel.crypto_withdrawals w JOIN vexel.crypto_withdrawal_decisions d ON d.withdrawal_id=w.id AND d.decision='approved'
+      const {rows:[request]}=await client.query(`SELECT w.*,w.atomic_units::text,a.entity,d.decision,d.review_id
+        FROM vexel.crypto_withdrawals w LEFT JOIN vexel.crypto_withdrawal_decisions d ON d.withdrawal_id=w.id
         JOIN vexel.accounting_assignments a ON a.account_id=w.account_id WHERE w.id=$1 FOR UPDATE OF w`,[id]);
-      if (!request) throw new ConflictException("Manual withdrawal approval is required");
+      if (!request || request.decision==="rejected" || (requireApproval && request.decision!=="approved")) {
+        throw new ConflictException("Manual withdrawal approval is required");
+      }
+      const details={customerId:request.actor_id,accountId:request.account_id,assetVersion:request.asset_version,
+        destination:request.destination,units:request.atomic_units};
       if ((await client.query("SELECT 1 FROM vexel.crypto_withdrawal_failures WHERE withdrawal_id=$1",[id])).rowCount) {
         throw new ConflictException("Withdrawals with a confirmed failure require a new request");
       }
@@ -112,12 +128,18 @@ export class CryptoWithdrawals {
       const {rows:[intent]}=await client.query("SELECT * FROM vexel.crypto_signing_intents WHERE withdrawal_id=$1",[id]);
       if (intent) {
         if (intent.wallet_version!==wallet.id || intent.signer!==from) throw new ConflictException("Signing wallet version changed");
-        return {chain,from,nonce:intent.nonce,unsigned:intent.unsigned_transaction,fee:intent.maximum_fee_units};
+        if (!intent.review_id || (requireApproval && intent.review_id!==request.review_id)) {
+          throw new ConflictException("Exact manual withdrawal approval is required");
+        }
+        return {chain,...details,reviewId:intent.review_id,from,nonce:intent.nonce,unsigned:intent.unsigned_transaction,fee:intent.maximum_fee_units};
       }
+      if (requireApproval || request.decision) throw new ConflictException("Exact manual withdrawal approval is required");
       const busy=await client.query(`SELECT 1 FROM vexel.crypto_signing_intents i
+        LEFT JOIN vexel.crypto_withdrawal_decisions d ON d.withdrawal_id=i.withdrawal_id
         LEFT JOIN vexel.crypto_withdrawal_settlements s ON s.withdrawal_id=i.withdrawal_id
         LEFT JOIN vexel.crypto_withdrawal_failures f ON f.withdrawal_id=i.withdrawal_id
-        WHERE i.network=$1 AND i.signer=$2 AND s.withdrawal_id IS NULL AND f.withdrawal_id IS NULL LIMIT 1`,[request.network,from]);
+        WHERE i.network=$1 AND i.signer=$2 AND s.withdrawal_id IS NULL AND f.withdrawal_id IS NULL
+          AND d.decision IS DISTINCT FROM 'rejected' LIMIT 1`,[request.network,from]);
       if (busy.rowCount) throw new ConflictException("Treasury nonce is already reserved");
       const to=asset.contract ?? request.destination;
       const amount=BigInt(request.atomic_units);
@@ -131,11 +153,16 @@ export class CryptoWithdrawals {
         nonce>BigInt(Number.MAX_SAFE_INTEGER)) throw new ConflictException("Treasury funds, fees, or nonce exceed approved limits");
       const unsigned=Transaction.from({type:0,chainId:BigInt(chain.policy.chainId),nonce:Number(nonce),gasLimit:gas,
         gasPrice:price,to,value,data}).unsignedSerialized;
+      const reviewId=randomUUID();
       await client.query(`INSERT INTO vexel.crypto_signing_intents
-        (withdrawal_id,wallet_version,network,signer,nonce,unsigned_transaction,maximum_fee_units) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-      [id,wallet.id,request.network,from,nonce.toString(),unsigned,fee.toString()]);
-      return {chain,from,nonce:nonce.toString(),unsigned,fee:fee.toString()};
+        (withdrawal_id,wallet_version,network,signer,nonce,unsigned_transaction,maximum_fee_units,review_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [id,wallet.id,request.network,from,nonce.toString(),unsigned,fee.toString(),reviewId]);
+      return {chain,...details,reviewId,from,nonce:nonce.toString(),unsigned,fee:fee.toString()};
     });
+  }
+
+  async process(id:string,signer:SigningBoundary,ctx?:ApiContext) {
+    const prepared=await this.prepare(id,ctx,true);
     const raw=await this.db.transaction(async client=>{
       await requirePayouts(client,prepared.chain.id);
       await client.query("SELECT 1 FROM vexel.crypto_signing_intents WHERE withdrawal_id=$1 FOR UPDATE",[id]);

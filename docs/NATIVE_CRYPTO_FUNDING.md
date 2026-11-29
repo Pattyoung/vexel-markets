@@ -25,3 +25,7 @@ Deposit and withdrawal payment evidence links the original atomic amount, networ
 ## Running the local-chain verification
 
 Install the official Anvil executable for the host. Set VEXEL_ANVIL_EXECUTABLE to its absolute path before running pnpm --filter @vexel/api test:integration. The extra suite starts the node without a fork, mines real native and token transfers, and uses in-memory test-only signing keys. Existing PostgreSQL regressions run without Anvil. The native suite skips when the executable is unconfigured. Use only throwaway local keys during this run. [Foundry Anvil](https://www.getfoundry.sh/anvil/index.html)
+
+## Exact transaction approval
+
+Migration 015 requires Operations to prepare an immutable transaction review before approving a withdrawal. The review binds the customer and account, asset, network, destination, atomic amount, wallet version, nonce, maximum fee and serialized unsigned transaction. The decision endpoint requires the matching review ID. Processing reuses only those bytes and rejects legacy approvals without an exact review. Reconcile any pre-migration unsigned approvals manually before creating replacement requests. A changed transaction requires a new manual review and approval. The independent signer remains a production dependency.

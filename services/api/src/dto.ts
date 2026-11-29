@@ -1,6 +1,5 @@
 import { Transform } from "class-transformer";
 import { IsEmail, IsIn, IsOptional, IsString, IsUUID, Length, Matches, MaxLength } from "class-validator";
-import { amountPattern } from "./money";
 
 const trim = ({ value }: { value: unknown }) => typeof value === "string" ? value.trim() : value;
 export const staffRoles = ["operations", "finance", "catalog", "auditor"] as const;
@@ -28,7 +27,7 @@ export class AccountDto {
 }
 
 export class AmountDto extends AccountDto {
-  @IsString() @Matches(amountPattern) amount!: string;
+  @IsString() @Matches(/^(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,12})?$/) amount!: string;
 }
 
 export class TransferDto extends AmountDto {

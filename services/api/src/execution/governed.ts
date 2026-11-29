@@ -1,6 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import type { PoolClient } from "pg";
 import { effectiveAuthority, type Authority } from "./authority";
+import { commission } from "../charges";
 import { convert, financeVersion, isCurrency, settlement } from "../fx";
 import type { ExecutionPolicy, ExecutionRequest } from "./writer";
 
@@ -103,7 +104,7 @@ export class GovernedExecution implements ExecutionPolicy {
       WHERE id=$1 AND instrument_id=$2 AND kind='specification'`, [position?.contract_version ?? a.specification.id,request.instrument]);
     const s = contract?.terms;
     if (e.model !== "instant" || e.marketOrders !== true || e.exactPrice !== true || e.settlementRounding !== "half_away_from_zero"
-        || s?.method !== "linear" || !isCurrency(s.profitCurrency) || s.feeTreatment !== "none" || s.financingTreatment !== "none"
+        || s?.method !== "linear" || !isCurrency(s.profitCurrency) || !["none","governed"].includes(s.feeTreatment) || !["none","governed"].includes(s.financingTreatment)
         || ![s.contractSize,s.minLots,s.maxLots,s.lotStep,s.tickSize,r.fixedMarginPerLot,r.maxGrossLots,r.maxAccountLots].every(nonzero)
         || !Number.isInteger(s.pricePrecision) || s.pricePrecision < 0 || s.pricePrecision > 10) return undefined;
     if (![e.customerOffset,e.brokerSettlement,e.brokerPnl].every(code => typeof code === "string" && /^[a-z_]{1,100}$/.test(code as string))
@@ -135,12 +136,18 @@ export class GovernedExecution implements ExecutionPolicy {
     const fx = policy ? await settlement(client,policy,s.profitCurrency,state.currency,plan.raw,clock.at) : undefined;
     const spread = policy ? await convert(client,policy,s.profitCurrency,state.currency,plan.spread,clock.at) : undefined;
     if (policy && (!fx || !spread)) return "risk_rejected" as const;
+    if (s.financingTreatment==="governed" && (typeof s.financingScope!=="string"
+      || !await financeVersion(client,"financing",s.financingScope))) return undefined;
+    const fee = s.feeTreatment==="governed" && typeof s.commissionScope==="string"
+      ? await commission(client,s.commissionScope,state.currency,s.profitCurrency,position ? "close" : "open",
+        request.lots,request.price,s.contractSize,clock.at) : undefined;
+    if (s.feeTreatment==="governed" && !fee) return undefined;
     const {rows:[money]} = await client.query(`SELECT round($1::numeric,2)::text AS legacy,
-      $2::numeric >= $3::numeric-$4::numeric AS funded`,
-    [plan.raw,state.valuation.freeMargin,plan.margin,spread?.amount ?? plan.spread]);
+      $2::numeric >= $3::numeric-$4::numeric-$5::numeric AS funded`,
+    [plan.raw,state.valuation.freeMargin,plan.margin,spread?.amount ?? plan.spread,fee?.fx.account.amount ?? "0"]);
     if (!position && !money.funded) return "risk_rejected" as const;
     const pnl = fx?.account.amount ?? money.legacy;
-    if (!(await client.query("SELECT $1::numeric+$2::numeric>=0 AS nonnegative",[state.balance,pnl])).rows[0].nonnegative) {
+    if (!(await client.query("SELECT $1::numeric+$2::numeric+$3::numeric>=0 AS nonnegative",[state.balance,pnl,fee?.fx.account.amount ?? "0"])).rows[0].nonnegative) {
       return "risk_rejected" as const;
     }
     const negative = pnl.startsWith("-");
@@ -149,7 +156,7 @@ export class GovernedExecution implements ExecutionPolicy {
     return {
       contractVersion: position?.contract_version ?? a.specification.id,
       entitlementVersion: a.entitlement.id, policyVersion: a.execution.id, riskVersion: a.risk.id,
-      remainingMargin: plan.margin, realizedPnl: fx ? "0" : pnl, fx,
+      remainingMargin: plan.margin, realizedPnl: fx ? "0" : pnl, fx, fee,
       postings: nonzeroPnl ? { customer: pair("virtual_liability",e.customerOffset as string),
         broker: pair(e.brokerSettlement as string,e.brokerPnl as string) } : undefined,
     };

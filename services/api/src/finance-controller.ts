@@ -5,10 +5,11 @@ import type { PoolClient } from "pg";
 import { Roles } from "./auth";
 import { Context, type ApiContext } from "./context";
 import { audit, Database, lockActor } from "./database";
+import { realizeResiduals } from "./rounding";
 import { financeVersion, isCurrency, postFxLegs, settlement } from "./fx";
 
 class Proposal {
-  @IsIn(["currency","conversion","entitlement","correction"]) kind!: string;
+  @IsIn(["currency","conversion","entitlement","correction","chart","commission","financing","residual"]) kind!: string;
   @IsString() @Length(1,120) scope!: string;
   @IsObject() terms!: Record<string,unknown>;
   @IsISO8601({strict:true}) startsAt!: string;
@@ -28,6 +29,14 @@ export interface FxObservation {
   observedAt: Date;
   effectiveAt: Date;
   quality: "verified" | "rejected";
+}
+
+export interface AccountingRateProvider {
+  readonly providerId: string;
+  observations(signal: AbortSignal): AsyncIterable<{
+    entitlementVersion: string;
+    observation: FxObservation;
+  }>;
 }
 
 // Only a trusted adapter may attest verification. Provider credentials and transport stay outside this class.
@@ -155,7 +164,29 @@ export class FinanceController {
       ORDER BY correction_id,phase,leg LIMIT 100`);
     const evidenceBreaks = await this.db.pool.query(`SELECT execution_id AS "executionId",correction_id AS "correctionId",leg,reason
       FROM vexel.fx_evidence_exceptions ORDER BY execution_id,correction_id,leg LIMIT 100`);
-    return {mode:"demo",reconciled:rows.length===0 && currencyBreaks.rowCount===0 && correctionBreaks.rowCount===0 && evidenceBreaks.rowCount===0,
+    const chargeBreaks=await this.db.pool.query(`SELECT id,leg,'journal_mismatch' AS reason FROM vexel.charge_journal_exceptions
+      UNION ALL SELECT id,kind,'calculation_mismatch' FROM vexel.charge_calculation_exceptions
+      UNION ALL SELECT id,leg,reason FROM vexel.charge_fx_evidence_exceptions ORDER BY 1,2 LIMIT 100`);
+    const executions=await this.db.pool.query(`SELECT execution_id AS "executionId",position_id AS "positionId",reason
+      FROM vexel.execution_reconstruction_exceptions ORDER BY execution_id,reason LIMIT 100`);
+    const rounding=await this.db.pool.query(`SELECT b.id,b.amount::text,b.carry_numerator::text AS "carryN",b.carry_denominator::text AS "carryD",
+      v.terms->>'accountingPrecision' AS precision,
+      prior.carry_numerator::text AS n,prior.carry_denominator::text AS d,
+      coalesce((SELECT jsonb_agg(jsonb_build_object('n',c.evidence->'account'->>'residualNumerator',
+        'd',c.evidence->'account'->>'residualDenominator')) FROM vexel.rounding_inputs i
+        JOIN vexel.trade_charges c ON c.id=i.charge_id WHERE i.batch_id=b.id),'[]'::jsonb) AS inputs
+      FROM vexel.rounding_batches b JOIN vexel.finance_versions v ON v.id=b.currency_version
+      LEFT JOIN LATERAL (SELECT carry_numerator,carry_denominator FROM vexel.rounding_batches
+        WHERE chart_id=b.chart_id AND currency=b.currency AND sequence<b.sequence ORDER BY sequence DESC LIMIT 1) prior ON true
+      ORDER BY b.sequence DESC LIMIT 100`);
+    const roundingExceptions=rounding.rows.flatMap(row=>{
+      const expected=realizeResiduals({n:row.n ?? "0",d:row.d ?? "1"},row.inputs,Number(row.precision));
+      return !row.inputs.length || row.amount!==expected.amount || row.carryN!==expected.carryN || row.carryD!==expected.carryD
+        ? [{id:row.id,reason:"rounding_batch_mismatch"}] : [];
+    });
+    return {mode:"demo",roundingExceptions,executionExceptions:executions.rows,
+      reconciled:executions.rows.length===0 && roundingExceptions.length===0 && rows.length===0 && currencyBreaks.rowCount===0 && correctionBreaks.rowCount===0
+      && evidenceBreaks.rowCount===0 && chargeBreaks.rowCount===0,chargeExceptions:chargeBreaks.rows,
       exceptions:rows,cashExceptions:currencyBreaks.rows,correctionExceptions:correctionBreaks.rows,evidenceExceptions:evidenceBreaks.rows};
   }
 }

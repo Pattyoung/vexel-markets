@@ -269,7 +269,7 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   executionFixture = false;
   const finance = await staff("finance");
   const startAt = new Date(Date.now()-1000).toISOString();
-  const endAt = new Date(Date.now()+60000).toISOString();
+  const endAt = new Date(Date.now()+180000).toISOString();
   const sessionWindow = { sessionFrom: startAt,sessionTo: endAt };
   const feed = { provider:"sourced-replay",feed:"synthetic-test-fixture",...sessionWindow };
   const authorityPath = "/admin/trading-authority";
@@ -449,4 +449,69 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   })));
   expect(concurrent).toEqual(Array(16).fill("-56"));
   expect((await call(financePath+"/reconciliation",finance)).body).toMatchObject({reconciled:true,exceptions:[]});
+  await setupFinance("currency","KWD",{currencyPrecision:3,accountingPrecision:3,minorUnits:3,rounding:"half_even",virtualFunding:true});
+  const kwd=await call("/accounts",token,{currency:"KWD"});
+  const kwdPath=`/accounts/${kwd.body.id}/deposits`;
+  expect((await call(kwdPath,token,{currency:"KWD",amount:"2.345"},randomUUID())).body).toMatchObject({amount:"2.345"});
+  expect((await call(kwdPath,token,{currency:"KWD",amount:"2.3456"},randomUUID())).status).toBe(400);
+
+  const chartKeys=["customerCash","customerTrading","openValuation","realizedProfit","dealingProfit","commission","spread",
+    "financingIncome","financingExpense","swapIncome","swapExpense","fxProfit","fxClearing","paymentClearing","depositLiability",
+    "withdrawalLiability","rounding","adjustment","customerClearing","functionalReporting"];
+  await setupFinance("chart","fixture-entity",{functionalCurrency:"USD",
+    ...Object.fromEntries(chartKeys.map(key=>[key,key.replace(/[A-Z]/g,letter=>"_"+letter.toLowerCase())]))});
+  const commissionId=await setupFinance("commission","fixture-fee",{chartScope:"fixture-entity",currency:"EUR",
+    method:"per_lot",rate:"1",minimum:"0.10",chargeOn:"both"});
+  const cutoff=new Date(Date.now()+5500);
+  const rolloverRule=await setupFinance("financing","fixture-rollover",{chartScope:"fixture-entity",currency:"EUR",
+    zone:"America/New_York",method:"fixed",category:"swap",longRate:"-2",shortRate:"1",
+    windows:[{at:cutoff.toISOString(),until:new Date(cutoff.getTime()+30000).toISOString(),multiplier:3}]});
+  const chargedSpec=await propose("specification",{...feed,method:"linear",profitCurrency:"EUR",contractSize:"100",
+    minLots:"0.01",maxLots:"1",lotStep:"0.01",tickSize:"0.01",pricePrecision:2,
+    feeTreatment:"governed",commissionScope:"fixture-fee",financingTreatment:"governed",financingScope:"fixture-rollover"});
+  expect((await transition(euro,"retire",ops)).status).toBe(201);
+  expect((await transition(chargedSpec,"review",finance)).status).toBe(201);
+  expect((await transition(chargedSpec,"activate",ops)).status).toBe(201);
+  await ingest(11);
+  const chargedQuote=(await market.snapshot()).find(row=>row.instrumentId===id)?.quote;
+  const chargeOrder={...open,quoteId:chargedQuote.id,requestedPrice:"100.16"};
+  const commissionKey=randomUUID();
+  const chargedLong=await call(fxPath+"/orders",token,chargeOrder,commissionKey);
+  expect(chargedLong.body).toMatchObject({status:"filled",contractVersion:chargedSpec});
+  expect((await call(fxPath+"/orders",token,chargeOrder,commissionKey)).body).toEqual(chargedLong.body);
+  const chargedShort=await call(fxPath+"/orders",token,{...chargeOrder,side:"sell",requestedPrice:"100.13"},randomUUID());
+  expect(chargedShort.body).toMatchObject({status:"filled",contractVersion:chargedSpec});
+  expect((await call(fxPath+"/valuation",token)).body.valuation).toMatchObject({unrealizedPnl:"-112"});
+  await new Promise(resolve=>setTimeout(resolve,Math.max(0,cutoff.getTime()-Date.now()+35)));
+  const rolloverPath=`/admin/financing/policies/${rolloverRule}/rollover`;
+  const [rollA,rollB]=await Promise.all([call(rolloverPath,ops,{}),call(rolloverPath,ops,{})]);
+  expect([...rollA.body.posted,...rollB.body.posted]).toHaveLength(2);
+  expect((await call(rolloverPath,ops,{})).body.posted).toEqual([]);
+  const {rows:financing}=await db.pool.query(`SELECT (evidence->>'raw')::numeric::text AS raw,account_delta::text
+    FROM vexel.trade_charges WHERE rule_id=$1 ORDER BY account_delta`,[rolloverRule]);
+  expect(financing).toEqual([{raw:"-0.6",account_delta:"-112"},{raw:"0.3",account_delta:"50"}]);
+  await ingest(12);
+  const closeQuote=(await market.snapshot()).find(row=>row.instrumentId===id)?.quote;
+  const reductionOrder={...chargeOrder,quoteId:closeQuote.id,side:"sell",requestedPrice:"100.13",positionId:chargedLong.body.positionId};
+  for (const lots of ["0.04","0.06"]) {
+    const close=await call(fxPath+"/orders",token,{...reductionOrder,lots},randomUUID());
+    expect(close.body).toMatchObject({status:"filled"});
+  }
+  expect((await call(fxPath+"/orders",token,{...chargeOrder,quoteId:closeQuote.id,positionId:chargedShort.body.positionId},randomUUID())).body)
+    .toMatchObject({status:"filled"});
+  expect((await db.pool.query("SELECT count(*)::int AS total FROM vexel.trade_charges WHERE rule_id=$1",[commissionId])).rows[0].total).toBe(5);
+  const rounding=await setupFinance("residual","fixture-jpy",{chartScope:"fixture-entity",currency:"JPY",
+    mode:"toward_zero",orientation:"positive_rounding_debit"});
+  const roundingPath=`/admin/rounding/policies/${rounding}/realize`;
+  expect((await call(roundingPath,ops,{})).body).toMatchObject({posted:true,amount:"1",carry:{numerator:"9",denominator:"10"}});
+  expect((await call(roundingPath,ops,{})).body).toMatchObject({posted:false});
+  await app.close();
+  app=await createApp();
+  db=app.get(Database);
+  await app.listen(0,"127.0.0.1");
+  base=await app.getUrl();
+  expect((await call(rolloverPath,ops,{})).body.posted).toEqual([]);
+  expect((await db.pool.query("SELECT count(*)::int AS total FROM vexel.trade_charges WHERE rule_id=$1",[rolloverRule])).rows[0].total).toBe(2);
+  expect((await call(financePath+"/reconciliation",finance)).body)
+    .toMatchObject({reconciled:true,chargeExceptions:[],roundingExceptions:[],executionExceptions:[]});
 });

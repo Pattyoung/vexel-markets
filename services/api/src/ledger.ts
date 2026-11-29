@@ -5,7 +5,6 @@ import { activeCustomer, lockAccounts } from "./accounts";
 import type { ApiContext } from "./context";
 import { audit, Database, lockActor } from "./database";
 import { currencyVersion, financeVersion } from "./fx";
-import { formatAmount, parseAmount } from "./money";
 
 type Kind = "deposit" | "withdrawal" | "transfer";
 type Command = { kind: Kind; sourceId?: string; destinationId?: string; currency: string; amount: string };
@@ -20,8 +19,12 @@ export class LedgerService {
 
   async post({ actor, correlation }: ApiContext, requestKey: string | undefined, command: Command) {
     if (!requestKey || !keyPattern.test(requestKey)) throw new BadRequestException("A valid Idempotency-Key is required");
-    let amount: string;
-    try { amount = formatAmount(parseAmount(command.amount)); } catch { throw new BadRequestException("Amount must be a positive decimal with up to two fractional digits"); }
+    if (!/^(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,12})?$/.test(command.amount) || !/[1-9]/.test(command.amount)) {
+      throw new BadRequestException("Amount must be a positive decimal");
+    }
+    const [whole,fraction=""] = command.amount.split(".");
+    const significant = fraction.replace(/0+$/,"");
+    const amount = significant ? whole+"."+significant.padEnd(2,"0") : whole+".00";
     const source = command.sourceId?.toLowerCase() ?? null;
     const destination = command.destinationId?.toLowerCase() ?? null;
     if (source && source === destination) throw new BadRequestException("Transfer accounts must be different");
@@ -38,11 +41,11 @@ export class LedgerService {
         const { fingerprint: _fingerprint, ...original } = previous;
         return receipt(original);
       }
-      if (command.currency!=="USD") {
-        const authority = await financeVersion(client,"currency",command.currency);
+      const authority = await financeVersion(client,"currency",command.currency);
+      if (command.currency!=="USD" || significant.length>2 || authority) {
         const version = await currencyVersion(client,command.currency);
-        if (!version || authority?.terms.virtualFunding!==true ||
-            amount.split(".")[1].replace(/0+$/,"").length>version.minorUnits) {
+        if (!version || (command.currency!=="USD" && authority?.terms.virtualFunding!==true) ||
+            significant.length>version.minorUnits) {
           throw new BadRequestException("Virtual funding is unavailable at this currency or precision");
         }
         await client.query(`INSERT INTO vexel.ledger_accounts (book,currency,code) VALUES

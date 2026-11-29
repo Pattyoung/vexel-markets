@@ -11,6 +11,7 @@ import { Database } from "./database";
 import { RoundingController } from "./rounding";
 import { FinancingController, FinancingService } from "./financing";
 import { FinanceController, FxIngestion } from "./finance-controller";
+import { EntityAccountingController, PaymentEvidenceService } from "./entity-accounting";
 import { LedgerService } from "./ledger";
 
 import { AdminOrdersController, OrderController } from "./execution/controller";
@@ -27,9 +28,9 @@ import { MarketStore } from "./market/store";
 
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }])],
-  controllers: [IdentityController, CustomerController, AdminController, HealthController, MarketController, OrderController, DealingController, RiskController, AdminOrdersController, TradingAuthorityController, FinanceController, FinancingController, RoundingController],
+  controllers: [IdentityController, CustomerController, AdminController, HealthController, MarketController, OrderController, DealingController, RiskController, AdminOrdersController, TradingAuthorityController, FinanceController, FinancingController, RoundingController, EntityAccountingController],
   providers: [
-    Database, AuthService, AccountsService, LedgerService, AdminService, MarketStore, MarketRuntime, OrderAdmission, DealingBook, ExecutionWriter, TradingAuthority, GovernedExecution, FxIngestion, FinancingService,
+    Database, AuthService, AccountsService, LedgerService, AdminService, MarketStore, MarketRuntime, OrderAdmission, DealingBook, ExecutionWriter, TradingAuthority, GovernedExecution, FxIngestion, FinancingService, PaymentEvidenceService,
     { provide: EXECUTION_POLICY, useExisting: GovernedExecution },
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: AccessGuard },

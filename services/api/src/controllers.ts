@@ -4,7 +4,7 @@ import { AccountsService } from "./accounts";
 import { AdminService } from "./admin";
 import { AuthService, Public, Roles } from "./auth";
 import { Context, Correlation, type ApiContext } from "./context";
-import { AccountDto, AccountStatusDto, AmountDto, CustomerStatusDto, InstrumentDto, ListingDto, LoginDto, ProfileDto, RegisterDto, TransferDto, UserStatusDto } from "./dto";
+import { AccountDto, AccountStatusDto, PaymentAmountDto, CustomerStatusDto, InstrumentDto, ListingDto, LoginDto, ProfileDto, RegisterDto, TransferDto, UserStatusDto } from "./dto";
 import { LedgerService } from "./ledger";
 
 const uuid = new ParseUUIDPipe({ version: "4" });
@@ -53,12 +53,12 @@ export class CustomerController {
   transaction(@Context() context: ApiContext, @Param("id", uuid) id: string) { return this.ledger.lookup(context, id); }
 
   @Post("accounts/:id/deposits")
-  deposit(@Context() context: ApiContext, @Param("id", uuid) id: string, @Headers("idempotency-key") key: string | undefined, @Body() input: AmountDto) {
+  deposit(@Context() context: ApiContext, @Param("id", uuid) id: string, @Headers("idempotency-key") key: string | undefined, @Body() input: PaymentAmountDto) {
     return this.ledger.post(context, key, { ...input, kind: "deposit", destinationId: id });
   }
 
   @Post("accounts/:id/withdrawals")
-  withdraw(@Context() context: ApiContext, @Param("id", uuid) id: string, @Headers("idempotency-key") key: string | undefined, @Body() input: AmountDto) {
+  withdraw(@Context() context: ApiContext, @Param("id", uuid) id: string, @Headers("idempotency-key") key: string | undefined, @Body() input: PaymentAmountDto) {
     return this.ledger.post(context, key, { ...input, kind: "withdrawal", sourceId: id });
   }
 

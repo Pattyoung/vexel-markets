@@ -91,6 +91,10 @@ try {
           (SELECT count(*) FROM vexel.trade_charges) AS trade_charges,
           (SELECT count(*) FROM vexel.charge_journals) AS charge_journals,
           (SELECT count(*) FROM vexel.rounding_batches) AS rounding_batches,
+          (SELECT count(*) FROM vexel.entity_journals) AS entity_journals,
+          (SELECT count(*) FROM vexel.payment_consumptions) AS payment_consumptions,
+          (SELECT count(*) FROM vexel.cash_refunds) AS cash_refunds,
+          (SELECT count(*) FROM vexel.charge_corrections) AS charge_corrections,
           (SELECT sum(balance)::text FROM vexel.account_balances) AS balance`);
         return JSON.stringify(row);
       } finally { await client.end(); }

@@ -30,6 +30,10 @@ export class AmountDto extends AccountDto {
   @IsString() @Matches(/^(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,12})?$/) amount!: string;
 }
 
+export class PaymentAmountDto extends AmountDto {
+  @IsOptional() @IsUUID("4") paymentId?: string;
+}
+
 export class TransferDto extends AmountDto {
   @IsUUID("4") sourceId!: string;
   @IsUUID("4") destinationId!: string;

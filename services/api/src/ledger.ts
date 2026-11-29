@@ -4,10 +4,11 @@ import type { PoolClient } from "pg";
 import { activeCustomer, lockAccounts } from "./accounts";
 import type { ApiContext } from "./context";
 import { audit, Database, lockActor } from "./database";
+import { postEntityCash } from "./entity-accounting";
 import { currencyVersion, financeVersion } from "./fx";
 
 type Kind = "deposit" | "withdrawal" | "transfer";
-type Command = { kind: Kind; sourceId?: string; destinationId?: string; currency: string; amount: string };
+type Command = { kind: Kind; sourceId?: string; destinationId?: string; paymentId?: string; currency: string; amount: string };
 type Operation = { id: string; kind: Kind; sourceId: string | null; destinationId: string | null; amount: string; currency: string; correlationId: string; createdAt: Date };
 const properties = `id,kind,source_id AS "sourceId",destination_id AS "destinationId",amount::text,currency,correlation_id AS "correlationId",created_at AS "createdAt"`;
 const keyPattern = /^[A-Za-z0-9_-]{16,100}$/;
@@ -28,7 +29,7 @@ export class LedgerService {
     const source = command.sourceId?.toLowerCase() ?? null;
     const destination = command.destinationId?.toLowerCase() ?? null;
     if (source && source === destination) throw new BadRequestException("Transfer accounts must be different");
-    const fingerprint = createHash("sha256").update(JSON.stringify([command.kind, source, destination, command.currency, amount])).digest("hex");
+    const fingerprint = createHash("sha256").update(JSON.stringify([command.kind, source, destination, command.currency, amount, ...(command.paymentId ? [command.paymentId] : [])])).digest("hex");
 
     return this.db.transaction(async client => {
       await lockActor(client, actor);
@@ -59,7 +60,7 @@ export class LedgerService {
         const positions = await client.query("SELECT 1 FROM vexel.execution_positions WHERE account_id=$1 AND remaining_lots<>0 LIMIT 1", [source]);
         if (positions.rowCount) throw new ConflictException("Cash out is unavailable with open positions");
         const { rows: [funds] } = await client.query<{ sufficient: boolean }>(
-          "SELECT balance >= $2::numeric AS sufficient FROM vexel.account_balances WHERE account_id=$1", [source, amount],
+          "SELECT balance >= $2::numeric AS sufficient FROM vexel.effective_account_balances WHERE account_id=$1", [source, amount],
         );
         if (!funds?.sufficient) throw new ConflictException("Insufficient virtual funds");
       }
@@ -67,6 +68,7 @@ export class LedgerService {
         INSERT INTO vexel.operations (id,kind,actor_id,source_id,destination_id,currency,amount,request_key,fingerprint,correlation_id)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ${properties}
       `, [randomUUID(), command.kind, actor.id, source, destination, command.currency, amount, requestKey, fingerprint, correlation]);
+      await postEntityCash(client,operation,command.paymentId);
       const customerDebit = source ? await this.liability(client, source) : await this.control(client, "customer", "virtual_control", command.currency);
       const customerCredit = destination ? await this.liability(client, destination) : await this.control(client, "customer", "virtual_control", command.currency);
       await this.journal(client, operation, "customer", customerDebit, customerCredit);

@@ -12,6 +12,12 @@ export async function financeVersion(client: PoolClient, kind: string, scope: st
     "SELECT id,terms FROM vexel.effective_finance_versions WHERE kind=$1 AND scope=$2",[kind,scope])).rows[0];
 }
 
+export async function accountConversionPolicy(client:PoolClient,account:string,currency:string) {
+  const {rows:[assigned]}=await client.query<{entity:string}>(
+    "SELECT entity FROM vexel.accounting_assignments WHERE account_id=$1",[account]);
+  return financeVersion(client,"conversion",assigned ? assigned.entity+":"+currency : currency);
+}
+
 export async function currencyVersion(client: PoolClient, code: string) {
   const row = await financeVersion(client,"currency",code);
   const precision = row?.terms.accountingPrecision;

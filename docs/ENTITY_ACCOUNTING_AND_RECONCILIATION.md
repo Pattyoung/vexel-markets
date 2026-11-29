@@ -1,0 +1,27 @@
+# Legal-entity accounting and reconciliation
+
+Migrations 011 through 013 add an entity journal over the existing execution, charge, FX and cash services. The current runtime remains demo-only. Historical unassigned accounts retain their existing journals and behavior. Finance Authority uses the existing three-identity proposal, review and activation workflow.
+
+## Authority and postings
+
+An approved accounting_assignment uses a new account UUID as its scope and an entity and accountType as its terms. The assignment cannot be changed after activation and is rejected if the account already had cash movements or fills. Approved charts are scoped by entity. Each journal uses the activated chart applicable to its event time and marks its book and currency. Journal pairs are immutable. Assigned account balances come from their customer journal lines. The cash account type routes to customer cash liabilities and cannot trade. Other account types route to trading liabilities and opt into commission rules scoped as instrument commission scope followed by the account type. Assigned entity FX uses an explicit entity and account-currency conversion policy.
+
+Unassigned accounts continue through the legacy path. For assigned accounts, existing source events and compatibility journals are retained for audit while the shared entity posting function records required cash, trade FX, FX correction, charge and rounding pairs in the same transaction. Functional translation uses its own book. Encoding spreadRecognition as markup_reclassification on an approved chart explicitly reclassifies filled side markup between dealing and spread accounts. The calculation uses the exact reference and broker quote, lots and contract size. It does not debit the customer again.
+
+## Verified cash and corrections
+
+Only a trusted PaymentEvidenceAdapter can attest provider evidence. Its environment and provider must have an approved payment_entitlement. Evidence retains transaction identity, account, currency, amount, direction and optional blockchain references. Customer requests supply an opaque paymentId. A payment cannot be consumed twice. Funding and payouts use verified demo evidence, and the code does not initiate a provider transfer. Same-entity transfers debit and credit the two account liabilities. Cross-entity transfers require a separately approved intercompany settlement design.
+
+Operations posts a cash_refund version scoped to the original deposit through POST /v1/admin/entity-accounting/refunds/:id. The approved paymentId must refer to matching full refund evidence linked to the original provider transaction. The engine checks available funds and appends reversed journal pairs. A charge_correction version scopes one original commission or financing event and pins replacement raw amount, rate cutoff and conversion policy. POST /v1/admin/entity-accounting/corrections/:id reverses the exact original pairs and appends approved replacement pairs. Existing FX correction behavior remains and routes into the entity book. Partial refunds and spread- and rounding-specific restatements remain open.
+
+## Reports and reconstruction
+
+Staff entity endpoints under /v1/admin/entity-accounting/:entity provide ledger, trial-balance and reconciliation results. Ledger and trial balance accept date and currency filters. The customer statement endpoint is scoped by account ownership. Entity reconciliation reconstructs expected customer balance from source cash events, refunds, FX settlements and corrections, and charges and charge corrections. It compares those values with entity journal balances and checks payment references and spread inputs. The Finance Authority reconciliation continues to check execution quantities, realized P&L, charge calculations and FX inputs. The admin valuation reconciliation endpoint reconstructs open quantity from fills and orders, marks positions on the approved executable side, and compares unrealized P&L, used margin, free margin and equity with the operational valuation. It reuses the governed FX selector and reports input failures explicitly.
+
+## Automated financing
+
+Set ROLLOVER_SERVICE_ACTOR to an active Operations user's UUID and activate a rollover_runner version scoped to that UUID with enabled set to true. The worker discovers effective policies when it starts and polls every 15 seconds. Configure approved offset-aware instants and processing windows in each financing version. Triple accrual and holiday or weekend omissions are part of that approved calendar. An optional recoverUntil controls how long a missed initial processing window can recover. Database uniqueness prevents duplicate position and cutoff accruals. The operations exceptions endpoint lists processing failures, unavailable inputs and expired windows. Automated recovery still requires the governing chart, policy and rate evidence to be available.
+
+## Remaining release work
+
+Provider payout reservation, submission, settlement confirmation and reconciliation require contracted adapter and custody workflows. Entity-wide reporting currently provides scoped journal and trial-balance APIs. Statutory close, consolidated statements, independent reconciliation of external bank and provider balances, broker exposure verification, and posting of unrealized valuation as a governed period event remain open. Historical account reclassification, intercompany postings, and production role grants require independent approval. No live cash or trading path was enabled.

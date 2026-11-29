@@ -1,8 +1,9 @@
 import { Injectable } from "@nestjs/common";
 import type { PoolClient } from "pg";
 import { effectiveAuthority, type Authority } from "./authority";
+import { prepareSpread } from "../entity-accounting";
 import { commission } from "../charges";
-import { convert, financeVersion, isCurrency, settlement } from "../fx";
+import { accountConversionPolicy, convert, financeVersion, isCurrency, settlement } from "../fx";
 import type { ExecutionPolicy, ExecutionRequest } from "./writer";
 
 const decimal = /^(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,10})?$/;
@@ -37,7 +38,7 @@ export async function entitledQuote(client: PoolClient, instrument: string, quot
 export async function portfolio(client: PoolClient, account: string) {
   const { rows: [balance] } = await client.query(`SELECT b.currency,trim_scale(b.balance)::text AS balance,
     trim_scale(t.realized_pnl)::text AS "realizedPnl",trim_scale(t.used_margin)::text AS "usedMargin"
-    FROM vexel.account_balances b JOIN vexel.trade_account_totals t USING (account_id) WHERE b.account_id=$1`, [account]);
+    FROM vexel.effective_account_balances b JOIN vexel.trade_account_totals t USING (account_id) WHERE b.account_id=$1`, [account]);
   const { rows } = await client.query(`SELECT p.position_id,p.instrument_id,p.remaining_lots::text,p.contract_version,
     s.terms AS spec, q.id AS quote, CASE WHEN p.remaining_lots>0 THEN q.bid ELSE q.ask END AS mark,
     first_fill.price AS entry, first_fill.fx_settlement_required AS governed_fx
@@ -47,7 +48,7 @@ export async function portfolio(client: PoolClient, account: string) {
     LEFT JOIN vexel.market_heads h ON h.instrument_id=p.instrument_id
     LEFT JOIN vexel.broker_quotes q ON q.id=(h.state->>'quoteId')::uuid AND q.policy_id=h.policy_id
     WHERE p.account_id=$1 AND p.remaining_lots<>0 ORDER BY p.instrument_id,p.position_id`, [account]);
-  const policy = await financeVersion(client,"conversion",balance.currency);
+  const policy = await accountConversionPolicy(client,account,balance.currency);
   const {rows:[cutoff]} = await client.query<{at:Date}>("SELECT clock_timestamp() AS at");
   const marks = [];
   for (const row of rows) {
@@ -115,7 +116,12 @@ export class GovernedExecution implements ExecutionPolicy {
     if (!check.valid) return "risk_rejected" as const;
     const state = await portfolio(client,request.account);
     if (!state.valuation) return "risk_rejected" as const;
-    const policy = await financeVersion(client,"conversion",state.currency);
+    const {rows:[assignment]}=await client.query(`SELECT a.*,c.id AS chart_id,c.terms AS chart
+      FROM vexel.accounting_assignments a LEFT JOIN vexel.effective_finance_versions c
+      ON c.kind='chart' AND c.scope=a.entity WHERE a.account_id=$1`,[request.account]);
+    const policy = await accountConversionPolicy(client,request.account,state.currency);
+    if (assignment && (assignment.account_type==="cash" || !assignment.chart_id || !policy
+      || policy.terms.functionalCurrency!==assignment.chart.functionalCurrency)) return undefined;
     if ((!policy && (state.currency!=="USD" || s.profitCurrency!=="USD"))
       || (state.currency!=="USD" && r.marginCurrency!==state.currency)
       || (r.marginCurrency!==undefined && r.marginCurrency!==state.currency)) return undefined;
@@ -138,10 +144,18 @@ export class GovernedExecution implements ExecutionPolicy {
     if (policy && (!fx || !spread)) return "risk_rejected" as const;
     if (s.financingTreatment==="governed" && (typeof s.financingScope!=="string"
       || !await financeVersion(client,"financing",s.financingScope))) return undefined;
-    const fee = s.feeTreatment==="governed" && typeof s.commissionScope==="string"
-      ? await commission(client,s.commissionScope,state.currency,s.profitCurrency,position ? "close" : "open",
-        request.lots,request.price,s.contractSize,clock.at) : undefined;
-    if (s.feeTreatment==="governed" && !fee) return undefined;
+    const feeScope=typeof s.commissionScope==="string" && assignment
+      ? s.commissionScope+":"+assignment.account_type : s.commissionScope;
+    const fee = s.feeTreatment==="governed" && typeof feeScope==="string"
+      ? await commission(client,feeScope,state.currency,s.profitCurrency,position ? "close" : "open",
+        request.lots,request.price,s.contractSize,clock.at,policy) : undefined;
+    if (s.feeTreatment==="governed" && (!fee || (assignment && fee.chartId!==assignment.chart_id))) return undefined;
+    const recognize=assignment?.chart?.spreadRecognition==="markup_reclassification";
+    if (assignment?.chart?.spreadRecognition && !recognize && assignment.chart.spreadRecognition!=="embedded") return undefined;
+    const spreadPosting=recognize && policy
+      ? await prepareSpread(client,policy,s.profitCurrency,String(policy.terms.functionalCurrency),
+        request.quote,request.side,request.lots,s.contractSize,clock.at) : undefined;
+    if (recognize && !spreadPosting) return undefined;
     const {rows:[money]} = await client.query(`SELECT round($1::numeric,2)::text AS legacy,
       $2::numeric >= $3::numeric-$4::numeric-$5::numeric AS funded`,
     [plan.raw,state.valuation.freeMargin,plan.margin,spread?.amount ?? plan.spread,fee?.fx.account.amount ?? "0"]);
@@ -156,7 +170,7 @@ export class GovernedExecution implements ExecutionPolicy {
     return {
       contractVersion: position?.contract_version ?? a.specification.id,
       entitlementVersion: a.entitlement.id, policyVersion: a.execution.id, riskVersion: a.risk.id,
-      remainingMargin: plan.margin, realizedPnl: fx ? "0" : pnl, fx, fee,
+      remainingMargin: plan.margin, realizedPnl: fx ? "0" : pnl, fx, fee, spreadPosting,
       postings: nonzeroPnl ? { customer: pair("virtual_liability",e.customerOffset as string),
         broker: pair(e.brokerSettlement as string,e.brokerPnl as string) } : undefined,
     };

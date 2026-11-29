@@ -7,12 +7,13 @@ import { hashPassword, staffTotp } from "../src/auth";
 import { DealingBook, reconcileBook } from "../src/dealing/book";
 import { Database } from "../src/database";
 import { FxIngestion } from "../src/finance-controller";
+import { PaymentEvidenceService, type VerifiedPayment } from "../src/entity-accounting";
 import { convert, financeVersion } from "../src/fx";
 import { GovernedExecution } from "../src/execution/governed";
 import { MarketStore } from "../src/market/store";
 import { migrate } from "../src/migration-runner";
 
-jest.setTimeout(60_000);
+jest.setTimeout(90_000);
 let app: INestApplication;
 let db: Database;
 let base: string;
@@ -108,7 +109,7 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   expect((await call(`/admin/market/policies/${proposal.body.id}/approval`, catalog, { reason: "Test fixture" })).status).toBe(403);
   expect((await call(`/admin/market/policies/${proposal.body.id}/approval`, ops, { reason: "Test fixture" })).status).toBe(201);
 
-  const market = app.get(MarketStore);
+  let market = app.get(MarketStore);
   const epoch = randomUUID();
   const start = Date.now();
   const ingest = async (n: number, offset = 0) => {
@@ -458,8 +459,8 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   const chartKeys=["customerCash","customerTrading","openValuation","realizedProfit","dealingProfit","commission","spread",
     "financingIncome","financingExpense","swapIncome","swapExpense","fxProfit","fxClearing","paymentClearing","depositLiability",
     "withdrawalLiability","rounding","adjustment","customerClearing","functionalReporting"];
-  await setupFinance("chart","fixture-entity",{functionalCurrency:"USD",
-    ...Object.fromEntries(chartKeys.map(key=>[key,key.replace(/[A-Z]/g,letter=>"_"+letter.toLowerCase())]))});
+  const mapping=Object.fromEntries(chartKeys.map(key=>[key,key.replace(/[A-Z]/g,letter=>"_"+letter.toLowerCase())]));
+  await setupFinance("chart","fixture-entity",{functionalCurrency:"USD",spreadRecognition:"markup_reclassification",...mapping});
   const commissionId=await setupFinance("commission","fixture-fee",{chartScope:"fixture-entity",currency:"EUR",
     method:"per_lot",rate:"1",minimum:"0.10",chargeOn:"both"});
   const cutoff=new Date(Date.now()+5500);
@@ -508,10 +509,161 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   await app.close();
   app=await createApp();
   db=app.get(Database);
+  market=app.get(MarketStore);
   await app.listen(0,"127.0.0.1");
   base=await app.getUrl();
   expect((await call(rolloverPath,ops,{})).body.posted).toEqual([]);
   expect((await db.pool.query("SELECT count(*)::int AS total FROM vexel.trade_charges WHERE rule_id=$1",[rolloverRule])).rows[0].total).toBe(2);
   expect((await call(financePath+"/reconciliation",finance)).body)
     .toMatchObject({reconciled:true,chargeExceptions:[],roundingExceptions:[],executionExceptions:[]});
+
+  await setupFinance("chart","other-entity",{functionalCurrency:"EUR",...mapping});
+  const secondEmail=`${randomUUID()}@example.test`;
+  expect((await call("/onboarding/registrations",undefined,{email:secondEmail,password,displayName:"Second fixture",
+    invitation:process.env.DEMO_INVITATION_CODE})).status).toBe(201);
+  const otherToken=(await call("/auth/login",undefined,{email:secondEmail,password})).body.token;
+  async function assigned(owner:string,entity:string,currency:string,accountType="retail") {
+    const result=await call("/accounts",owner,{currency});
+    expect(result.status).toBe(201);
+    await setupFinance("accounting_assignment",result.body.id,{entity,accountType});
+    return String(result.body.id);
+  }
+  const wallet=await assigned(token,"fixture-entity","JPY","cash");
+  const trading=await assigned(token,"fixture-entity","JPY");
+  const other=await assigned(otherToken,"other-entity","EUR");
+  const {rows:[fixtureConversion]}=await db.pool.query("SELECT terms FROM vexel.finance_versions WHERE id=$1",[fc]);
+  const entityConversion=await setupFinance("conversion","fixture-entity:JPY",fixtureConversion.terms);
+  await setupFinance("conversion","other-entity:EUR",{...fixtureConversion.terms,functionalCurrency:"EUR"});
+  await setupFinance("payment_entitlement","verified-fixture",{provider:"verified-fixture",environment:"demo"});
+  let payments=app.get(PaymentEvidenceService);
+  const observations=new Map<string,VerifiedPayment>();
+  const adapter={provider:"verified-fixture",async verify(key:string){return observations.get(key);}};
+  async function payment(account:string,direction:"deposit"|"withdrawal",currency:string,amount:string) {
+    const transaction=randomUUID();
+    observations.set(transaction,{transaction,account,direction,currency,amount,evidence:{fixture:true,confirmed:true}});
+    return payments.ingest(adapter,transaction);
+  }
+  await expect(payments.ingest(adapter,"unknown")).rejects.toThrow("verified");
+  const walletEndpoint=`/accounts/${wallet}`;
+  const tradingEndpoint=`/accounts/${trading}`;
+  const paymentId=await payment(wallet,"deposit","JPY","20000");
+  expect((await call(walletEndpoint+"/deposits",token,{currency:"JPY",amount:"20000"},randomUUID())).status).toBe(400);
+  const deposit={currency:"JPY",amount:"20000",paymentId};
+  const depositKey=randomUUID();
+  const fundedWallet=await call(walletEndpoint+"/deposits",token,deposit,depositKey);
+  expect(fundedWallet.status).toBe(201);
+  expect((await call(walletEndpoint+"/deposits",token,deposit,depositKey)).body).toEqual(fundedWallet.body);
+  expect((await call(walletEndpoint+"/deposits",token,deposit,randomUUID())).status).toBe(409);
+  expect((await call("/transfers",token,{sourceId:wallet,destinationId:trading,currency:"JPY",amount:"10000"},randomUUID())).status).toBe(201);
+  const otherPayment=await payment(other,"deposit","EUR","50");
+  const otherDeposit=await call(`/accounts/${other}/deposits`,otherToken,{currency:"EUR",amount:"50",paymentId:otherPayment},randomUUID());
+  expect(otherDeposit.status).toBe(201);
+  const {rows:[providerDeposit]}=await db.pool.query("SELECT provider_transaction FROM vexel.payment_evidence WHERE id=$1",[otherPayment]);
+  const refundTransaction=randomUUID();
+  observations.set(refundTransaction,{transaction:refundTransaction,account:other,direction:"refund",currency:"EUR",amount:"50",
+    evidence:{fixture:true,originalProviderTransaction:providerDeposit.provider_transaction}});
+  const refundPayment=await payments.ingest(adapter,refundTransaction);
+  const refund=await setupFinance("cash_refund",otherDeposit.body.id,{paymentId:refundPayment});
+  const refundPath=`/admin/entity-accounting/refunds/${refund}`;
+  expect((await call(refundPath,ops,{})).body).toMatchObject({status:"posted"});
+  expect((await call(refundPath,ops,{})).body).toMatchObject({status:"posted"});
+  expect((await call(`/accounts/${other}/valuation`,otherToken)).body.balance).toBe("0");
+  await setupFinance("commission","fixture-fee:retail",{chartScope:"fixture-entity",currency:"EUR",
+    method:"per_lot",rate:"1",minimum:"0.10",chargeOn:"both"});
+  const entityCutoff=new Date(Date.now()+4500);
+  const entityRule=await setupFinance("financing","entity-rollover",{chartScope:"fixture-entity",currency:"EUR",
+    zone:"America/New_York",method:"fixed",category:"swap",longRate:"-2",shortRate:"1",
+    windows:[{at:entityCutoff.toISOString(),until:new Date(entityCutoff.getTime()+500).toISOString(),
+      recoverUntil:new Date(entityCutoff.getTime()+30000).toISOString(),multiplier:3}]});
+  const entitySpec=await propose("specification",{...feed,method:"linear",profitCurrency:"EUR",contractSize:"100",
+    minLots:"0.01",maxLots:"1",lotStep:"0.01",tickSize:"0.01",pricePrecision:2,
+    feeTreatment:"governed",commissionScope:"fixture-fee",financingTreatment:"governed",financingScope:"entity-rollover"});
+  expect((await transition(chargedSpec,"retire",ops)).status).toBe(201);
+  expect((await transition(entitySpec,"review",finance)).status).toBe(201);
+  expect((await transition(entitySpec,"activate",ops)).status).toBe(201);
+  await ingest(13);
+  await ingest(14);
+  const openingQuote=(await market.snapshot()).find(row=>row.instrumentId===id)?.quote;
+  expect(openingQuote).toMatchObject({ask:"100.16"});
+  const entityFill=await call(tradingEndpoint+"/orders",token,{...chargeOrder,quoteId:openingQuote.id},randomUUID());
+  expect(entityFill.body).toMatchObject({status:"filled",contractVersion:entitySpec});
+  expect((await call(tradingEndpoint+"/valuation",token)).body).toMatchObject({balance:"9981",valuation:{unrealizedPnl:"-56"}});
+  expect((await call(`/admin/entity-accounting/valuation/${trading}`,finance)).body)
+    .toMatchObject({reconciled:true,expected:{unrealizedPnl:"-56",usedMargin:"100"}});
+  const {rows:[approver]}=await db.pool.query("SELECT activator FROM vexel.finance_activations WHERE version_id=$1",[entityRule]);
+  await setupFinance("rollover_runner",approver.activator,{enabled:true});
+  await new Promise(resolve=>setTimeout(resolve,Math.max(0,entityCutoff.getTime()-Date.now()+750)));
+  await app.close();
+  const originalRunner=process.env.ROLLOVER_SERVICE_ACTOR;
+  process.env.ROLLOVER_SERVICE_ACTOR=approver.activator;
+  try {
+    app=await createApp();
+    db=app.get(Database);
+    market=app.get(MarketStore);
+    payments=app.get(PaymentEvidenceService);
+    await app.listen(0,"127.0.0.1");
+    base=await app.getUrl();
+    let settled=0;
+    for (let attempt=0;attempt<50 && !settled;attempt++) {
+      settled=(await db.pool.query("SELECT count(*)::int AS count FROM vexel.trade_charges WHERE rule_id=$1",[entityRule])).rows[0].count;
+      if (!settled) await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    expect(settled).toBe(1);
+  } finally {
+    if (originalRunner===undefined) delete process.env.ROLLOVER_SERVICE_ACTOR;
+    else process.env.ROLLOVER_SERVICE_ACTOR=originalRunner;
+  }
+  expect((await call(`/admin/financing/policies/${entityRule}/rollover`,ops,{})).body.posted).toEqual([]);
+  await ingest(15);
+  await ingest(16);
+  const finalQuote=(await market.snapshot()).find(row=>row.instrumentId===id)?.quote;
+  for (const lots of ["0.04","0.06"]) {
+    const trade=await call(tradingEndpoint+"/orders",token,{...chargeOrder,side:"sell",requestedPrice:"100.13",lots,
+      quoteId:finalQuote.id,positionId:entityFill.body.positionId},randomUUID());
+    expect(trade.body).toMatchObject({status:"filled"});
+  }
+  const {rows:[originalFee]}=await db.pool.query("SELECT id FROM vexel.trade_charges WHERE execution_id=$1",[entityFill.body.executionId]);
+  const {rows:[restatementTime]}=await db.pool.query("SELECT clock_timestamp() AS at");
+  const fix=await setupFinance("charge_correction",originalFee.id,{raw:"-0.20",cutoff:restatementTime.at.toISOString(),policyId:entityConversion});
+  const fixPath=`/admin/entity-accounting/corrections/${fix}`;
+  expect((await call(fixPath,ops,{})).body).toMatchObject({status:"posted"});
+  expect((await call(fixPath,ops,{})).body).toMatchObject({status:"posted"});
+  const withdrawal=await payment(trading,"withdrawal","JPY","500");
+  const withdrawalPayload={currency:"JPY",amount:"500",paymentId:withdrawal};
+  const withdrawalKey=randomUUID();
+  const settledWithdrawal=await call(tradingEndpoint+"/withdrawals",token,withdrawalPayload,withdrawalKey);
+  expect(settledWithdrawal.status).toBe(201);
+  const simultaneous=await Promise.all(Array.from({length:12},()=>call("/transfers",token,
+    {sourceId:wallet,destinationId:trading,currency:"JPY",amount:"1"},randomUUID())));
+  expect(simultaneous.every(response=>response.status===201)).toBe(true);
+  await app.close();
+  app=await createApp();
+  db=app.get(Database);
+  await app.listen(0,"127.0.0.1");
+  base=await app.getUrl();
+  expect((await call(tradingEndpoint+"/withdrawals",token,withdrawalPayload,withdrawalKey)).body).toEqual(settledWithdrawal.body);
+  const reports="/admin/entity-accounting/fixture-entity";
+  await expect(db.transaction(async client=>{
+    await client.query(`SELECT vexel.post_entity_pair($1,'fixture_unmatched',$2,'customer','customer','JPY',
+      clock_timestamp(),'customerClearing','customerTrading',NULL,$1,1,'{}')`,[trading,randomUUID()]);
+    expect((await client.query("SELECT reason FROM vexel.entity_reconciliation_exceptions WHERE source_id=$1",[trading])).rows)
+      .toContainEqual({reason:"account_event_reconstruction_mismatch"});
+    throw new Error("abort fixture exception");
+  })).rejects.toThrow("abort fixture exception");
+  expect((await call(reports+"/reconciliation",finance)).body).toMatchObject({reconciled:true,exceptions:[]});
+  const statement=(await call(tradingEndpoint+"/statement",token)).body.rows;
+  expect(statement.map((row:{eventType:string})=>row.eventType)).toEqual(expect.arrayContaining(["cash","commission","financing","trade_fx","charge_reversal","charge_replacement"]));
+  expect((await call(tradingEndpoint+"/statement",otherToken)).body.rows).toEqual([]);
+  const result=(await call(reports+"/trial-balance",finance)).body.rows;
+  expect(result).toContainEqual(expect.objectContaining({code:"spread",book:"broker",currency:"EUR"}));
+  expect(result).toContainEqual(expect.objectContaining({code:"customer_cash",book:"customer",currency:"JPY"}));
+  const nets=new Map<string,bigint>();
+  for (const row of result) {
+    const key=row.book+":"+row.currency;
+    const atoms=(value:string)=>BigInt(value.split(".")[0])*100n+BigInt((value.split(".")[1] ?? "").padEnd(2,"0"));
+    nets.set(key,(nets.get(key) ?? 0n)+atoms(row.debits)-atoms(row.credits));
+  }
+  expect([...nets.values()]).toEqual([...nets.values()].map(()=>0n));
+  expect((await call("/admin/entity-accounting/other-entity/trial-balance",finance)).body.rows).toHaveLength(4);
+  expect((await call("/admin/entity-accounting/other-entity/reconciliation",finance)).body).toMatchObject({reconciled:true,exceptions:[]});
 });

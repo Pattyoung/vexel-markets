@@ -48,7 +48,7 @@ export class AccountsService {
     const { rows: [account] } = await this.db.pool.query(
       `SELECT a.id,a.currency,a.status,b.balance::text AS balance
        FROM vexel.trading_accounts a JOIN vexel.customers c ON c.id=a.customer_id
-       JOIN vexel.account_balances b ON b.account_id=a.id WHERE c.user_id=$1 AND a.id=$2`, [actor.id, id],
+       JOIN vexel.effective_account_balances b ON b.account_id=a.id WHERE c.user_id=$1 AND a.id=$2`, [actor.id, id],
     );
     if (!account) throw new NotFoundException("Account not found");
     return { ...account, mode: "demo", funds: "virtual" };

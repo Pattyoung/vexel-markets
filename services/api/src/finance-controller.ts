@@ -6,10 +6,10 @@ import { Roles } from "./auth";
 import { Context, type ApiContext } from "./context";
 import { audit, Database, lockActor } from "./database";
 import { realizeResiduals } from "./rounding";
-import { financeVersion, isCurrency, postFxLegs, settlement } from "./fx";
+import { accountConversionPolicy, financeVersion, isCurrency, postFxLegs, settlement } from "./fx";
 
 class Proposal {
-  @IsIn(["currency","conversion","entitlement","correction","chart","commission","financing","residual"]) kind!: string;
+  @IsIn(["currency","conversion","entitlement","correction","chart","commission","financing","residual","accounting_assignment","payment_entitlement","rollover_runner","charge_correction","cash_refund"]) kind!: string;
   @IsString() @Length(1,120) scope!: string;
   @IsObject() terms!: Record<string,unknown>;
   @IsISO8601({strict:true}) startsAt!: string;
@@ -71,7 +71,9 @@ export class FinanceController {
   @Roles("catalog")
   @Post("versions")
   propose(@Context() ctx: ApiContext,@Body() input: Proposal) {
-    if ((["currency","conversion"].includes(input.kind) && !isCurrency(input.scope)) ||
+    if ((input.kind==="accounting_assignment" && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(input.scope))
+        || (input.kind==="currency" && !isCurrency(input.scope))
+        || (input.kind==="conversion" && !isCurrency(input.scope) && !/^[a-z][a-z0-9_-]{1,79}:[A-Z]{3}$/.test(input.scope)) ||
         ![input.startsAt,input.endsAt].every(t=>/(?:Z|[+-]\d{2}:\d{2})$/.test(t)) ||
         !(Date.parse(input.startsAt)<Date.parse(input.endsAt))) throw new BadRequestException("Invalid finance scope or window");
     return this.db.transaction(async client=>{
@@ -97,7 +99,7 @@ export class FinanceController {
         return {id,status};
       });
     } catch (error) {
-      if (["23505","23503","P0001"].includes((error as {code?:string}).code ?? "")) throw new ConflictException("Finance authority transition conflicts");
+      if (["23505","23503","23514","P0001"].includes((error as {code?:string}).code ?? "")) throw new ConflictException("Finance authority transition conflicts");
       throw error;
     }
   }
@@ -133,7 +135,7 @@ export class FinanceController {
         return {id,status:"posted",mode:"demo"};
       }
       const approved=await financeVersion(client,"correction",authority.scope);
-      const policy=await financeVersion(client,"conversion",original.account_currency);
+      const policy=await accountConversionPolicy(client,original.account_id,original.account_currency);
       const cutoff=typeof authority.terms.cutoff==="string" ? new Date(authority.terms.cutoff) : new Date(NaN);
       const {rows:[clock]}=await client.query<{at:Date}>("SELECT clock_timestamp() AS at");
       if (approved?.id!==id || !policy || policy.id!==authority.terms.policyId || !Number.isFinite(cutoff.getTime()) || cutoff>clock.at) {

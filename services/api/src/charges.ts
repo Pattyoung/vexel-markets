@@ -21,9 +21,9 @@ export async function chargeChart(client: PoolClient, scope: unknown) {
 
 export type ChargePlan = NonNullable<Awaited<ReturnType<typeof prepareCharge>>>;
 export async function prepareCharge(client: PoolClient, rule: FinanceVersion, kind: "commission" | "financing",
-  accountCurrency: string, originalDelta: string, input: Record<string,unknown>, at: Date) {
+  accountCurrency: string, originalDelta: string, input: Record<string,unknown>, at: Date, accountingPolicy?:FinanceVersion) {
   const chart=await chargeChart(client,rule.terms.chartScope);
-  const policy=await financeVersion(client,"conversion",accountCurrency);
+  const policy=accountingPolicy ?? await financeVersion(client,"conversion",accountCurrency);
   if (!chart || !policy || chart.functional!==policy.terms.functionalCurrency || !isCurrency(rule.terms.currency)) return undefined;
   const fx=await settlement(client,policy,rule.terms.currency,accountCurrency,originalDelta,at);
   if (!fx) return undefined;
@@ -37,7 +37,7 @@ export async function prepareCharge(client: PoolClient, rule: FinanceVersion, ki
 }
 
 export async function commission(client: PoolClient, scope: string, accountCurrency: string,
-  profitCurrency: string, phase: "open" | "close", lots: string, price: string, size: string, at: Date) {
+  profitCurrency: string, phase: "open" | "close", lots: string, price: string, size: string, at: Date, accountingPolicy?:FinanceVersion) {
   const rule=await financeVersion(client,"commission",scope);
   if (!rule) return undefined;
   const {method,rate,minimum,chargeOn}=rule.terms;
@@ -52,7 +52,7 @@ export async function commission(client: PoolClient, scope: string, accountCurre
     -greatest($5::numeric,CASE $6 WHEN 'per_side' THEN $4::numeric WHEN 'percentage'
       THEN $1::numeric*$2::numeric*$3::numeric*$4::numeric*0.01 ELSE $1::numeric*$4::numeric END) END)::text AS amount`,
   [lots,price,size,rate,minimum,method,applies]);
-  return prepareCharge(client,rule,"commission",accountCurrency,result.amount,{phase,lots,price,size,applies},at);
+  return prepareCharge(client,rule,"commission",accountCurrency,result.amount,{phase,lots,price,size,applies},at,accountingPolicy);
 }
 
 export async function postCharge(client: PoolClient, plan: ChargePlan, account: string,

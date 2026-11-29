@@ -1,6 +1,7 @@
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
+import { postEntitySpread, type SpreadPosting } from "../entity-accounting";
 import { postCharge, type ChargePlan } from "../charges";
 import { postFx, type FxSettlement } from "../fx";
 import { audit } from "../database";
@@ -34,6 +35,7 @@ interface ApprovedPlan {
   realizedPnl: string;
   fx?: FxSettlement;
   fee?: ChargePlan;
+  spreadPosting?: SpreadPosting;
   postings?: Record<"customer" | "broker", { debit: string; credit: string }>;
 }
 
@@ -98,6 +100,7 @@ export class ExecutionWriter {
       instrumentId: request.instrument, quoteId: request.quote, contractVersion: plan.contractVersion,
       deltaLots: delta, positionLots: remaining });
     if (plan.fx) await postFx(client,executionId,plan.fx);
+    if (plan.spreadPosting) await postEntitySpread(client,request.account,executionId,plan.spreadPosting);
     if (plan.fee) await postCharge(client,plan.fee,request.account,positionId,executionId,null);
     if (plan.postings) {
       for (const book of ["customer", "broker"] as const) {

@@ -4,7 +4,7 @@ import { sourceTime, type Observation } from "./pricing";
 
 export const replayProvider = "sourced-replay";
 
-export type Delivery = Observation & { provider: string; dataset: string; symbol: string };
+export type Delivery = Observation & { provider: string; dataset: string; symbol: string; tradeId?:string };
 
 export interface MarketDataProvider {
   readonly id: string;

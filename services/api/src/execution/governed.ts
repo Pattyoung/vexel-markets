@@ -26,7 +26,7 @@ export async function entitledQuote(client: PoolClient, instrument: string, quot
   const { rows: [row] } = await client.query(`SELECT EXISTS (
     SELECT 1 FROM vexel.broker_quotes q JOIN vexel.reference_ticks r ON r.id=q.reference_id
     JOIN vexel.market_heads h ON h.instrument_id=q.instrument_id JOIN vexel.instruments i ON i.id=q.instrument_id AND i.listed
-    WHERE q.id=$1 AND q.instrument_id=$2 AND h.state->>'status'='available'
+    WHERE q.id=$1 AND q.instrument_id=$2 AND h.state->>'status'='available' AND r.provider='sourced-replay'
       AND h.state->>'quoteId'=q.id::text AND h.policy_id=q.policy_id AND q.valid_until>clock_timestamp()
       AND r.provider=$3 AND r.dataset=$4 AND r.replay_at + $5::integer*interval '1 millisecond'>clock_timestamp()
       AND clock_timestamp()>=$6::timestamptz AND clock_timestamp()<$7::timestamptz

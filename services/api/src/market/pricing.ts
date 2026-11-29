@@ -16,6 +16,7 @@ export interface Observation {
   replayAt: number;
   receivedAt: number;
   epoch: string;
+  sourceSequence?: string;
 }
 
 export interface FeedState {
@@ -25,12 +26,14 @@ export interface FeedState {
   midpointSum?: string;
   epoch?: string;
   lastSourceAt?: number;
+  lastSourceSequence?: string;
   validUntil?: number;
   quoteId?: string;
 }
 
 export function unavailable(reason: string, prior?: FeedState): FeedState {
-  return { status: "unavailable", reason, count: 0, midpointSum: prior?.midpointSum, epoch: prior?.epoch, lastSourceAt: prior?.lastSourceAt };
+  return { status: "unavailable", reason, count: 0, midpointSum: prior?.midpointSum, epoch: prior?.epoch, lastSourceAt: prior?.lastSourceAt,
+    lastSourceSequence:prior?.lastSourceSequence };
 }
 
 export const decimalPattern = /^(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,10})?$/;
@@ -66,7 +69,9 @@ export function price(policy: Policy, previous: FeedState, tick: Observation, no
   const source = sourceTime(tick.sourceAt);
   if (source === undefined || !Number.isSafeInteger(tick.replayAt) || !Number.isSafeInteger(tick.receivedAt) ||
       tick.receivedAt > now || tick.replayAt > tick.receivedAt + policy.futureSkewMs ||
-      (previous.epoch === tick.epoch && previous.lastSourceAt !== undefined && source <= previous.lastSourceAt)) {
+      (previous.epoch === tick.epoch && previous.lastSourceAt !== undefined &&
+        (source<previous.lastSourceAt || (source===previous.lastSourceAt &&
+          (!tick.sourceSequence || !previous.lastSourceSequence || tick.sourceSequence<=previous.lastSourceSequence))))) {
     return reject("invalid_timestamp");
   }
   const validUntil = Math.min(tick.replayAt, tick.receivedAt) + policy.maxAgeMs;
@@ -100,7 +105,7 @@ export function price(policy: Policy, previous: FeedState, tick: Observation, no
   const ready = count >= policy.recoveryTicks;
   const state: FeedState = {
     status: ready ? "available" : "recovering", reason: ready ? "validated" : "validation_in_progress",
-    count, midpointSum: String(mid), epoch: tick.epoch, lastSourceAt: source, validUntil,
+    count, midpointSum: String(mid), epoch: tick.epoch, lastSourceAt: source, lastSourceSequence:tick.sourceSequence, validUntil,
   };
   return {
     state, reason: state.reason, normalized: { bid: decimal(bid), ask: decimal(ask) },

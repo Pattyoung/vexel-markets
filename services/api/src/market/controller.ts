@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post } from "@nestjs/common";
-import { IsInt, IsOptional, IsString, Length, Matches, Max, Min } from "class-validator";
+import { IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, Min } from "class-validator";
 import { Roles } from "../auth";
 import { Context, type ApiContext } from "../context";
 import { ReasonDto } from "../dto";
@@ -9,6 +9,7 @@ import { MarketStore } from "./store";
 const uuid = new ParseUUIDPipe({ version: "4" });
 
 class ProposalDto {
+  @IsOptional() @IsIn(["sourced-replay","kraken-spot"]) provider?:string;
   @IsString() @Length(1, 64) @Matches(/^[\x21-\x7e]+$/) providerSymbol!: string;
   @IsString() @Matches(decimalPattern) tick!: string;
   @IsInt() @Min(1) @Max(1000000) spreadTicks!: number;
@@ -24,7 +25,7 @@ export class MarketController {
   constructor(private readonly market: MarketStore) {}
 
   @Roles("customer", "catalog", "operations", "auditor") @Get("market/snapshot")
-  async snapshot() { return { mode: "demo", source: "sourced-replay", instruments: await this.market.snapshot() }; }
+  async snapshot() { return { mode: "demo", source: "per_instrument", instruments: await this.market.snapshot() }; }
 
   @Roles("catalog", "operations", "auditor") @Get("market/:id/history")
   async history(@Param("id", uuid) id: string) { return { mode: "demo", quotes: await this.market.history(id) }; }

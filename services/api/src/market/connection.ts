@@ -10,7 +10,7 @@ export class ConnectionManager {
   private ended = false;
   private retryAt = 0;
 
-  constructor(private readonly provider: MarketDataProvider, private readonly sink: FeedSink) {}
+  constructor(private readonly provider: MarketDataProvider, private readonly sink: FeedSink,private readonly retryDelay=1000) {}
 
   async cycle(now: number) {
     if (this.ended) return;
@@ -38,7 +38,7 @@ export class ConnectionManager {
 
   private async disconnect(error: unknown, now: number) {
     this.connected = false;
-    this.retryAt = now + 1000;
+    this.retryAt = now + this.retryDelay;
     const ended = error instanceof ReplayEnded;
     await this.sink.guard(this.provider.id, ended ? "replay_ended" : "feed_disconnected");
     this.ended = ended;

@@ -98,7 +98,9 @@ export class OrderAdmission {
         throw new ConflictException("Requote expired, resolved or superseded");
       }
       const { rows: [display] } = await client.query<{ id: string; bid: string; ask: string; policy_id: string }>(
-        "SELECT id,bid::text,ask::text,policy_id FROM vexel.broker_quotes WHERE id=$1 AND instrument_id=$2", [quote, instrument]);
+        `SELECT q.id,q.bid::text,q.ask::text,q.policy_id FROM vexel.broker_quotes q
+        JOIN vexel.reference_ticks r ON r.id=q.reference_id
+        WHERE q.id=$1 AND q.instrument_id=$2 AND r.provider='sourced-replay'`, [quote, instrument]);
       const restricted = customer.status !== "eligible" || owned.status !== "active";
       const usable = !restricted && await this.market.lockUsableQuote(client, instrument, quote);
       const displayed = display ? (input.side === "buy" ? display.ask : display.bid) : null;

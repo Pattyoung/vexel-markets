@@ -169,7 +169,7 @@ export function CustomerWorkspace({ page, terminal = false }: { page: string; te
       }}</Readout>}
     </>}</Readout></Panel>}
     {terminal ? <>
-      <Panel title="Sourced replay quotes"><Readout data={market.data}>{value => <MarketOrders instruments={rowsFrom(value, "instruments")} account={id} post={post} refresh={() => { orders.reload(); offers.reload(); valuations.reload(); positions.reload(); }} />}</Readout></Panel>
+      <Panel title="Market prices"><Readout data={market.data}>{value => <MarketOrders instruments={rowsFrom(value, "instruments")} account={id} post={post} refresh={() => { orders.reload(); offers.reload(); valuations.reload(); positions.reload(); }} />}</Readout></Panel>
       {id && <Panel title="Open positions"><Readout data={positions.data}>{value=>{
         const open=rowsFrom(value,"positions");
         return <>
@@ -299,13 +299,14 @@ function NativeFunding({account,deposit,post,refresh}:{account:string;deposit:bo
 
 function MarketOrders({ instruments, account, post, refresh }: { instruments: Row[]; account: string; post: Post; refresh: () => void }) {
   return <>
-    <Records label="Replay instruments" rows={instruments.map(row => ({ ...row, ...(row.quote as Row ?? {}) }))} fields={["symbol", "status", "bid", "ask", "executionEligible", "validUntil"]} />
+    <Records label="Market instruments" rows={instruments.map(row => ({ ...row, ...(row.quote as Row ?? {}) }))} fields={["symbol", "source", "pricingStatus", "status", "bid", "ask", "executionEligible", "validUntil"]} />
     <p className="fine">Demo orders record an admission decision. Fills, open positions, protection and position changes require approved execution rules.</p>
-    {account && instruments.some(row => row.quote) && <ActionForm label="Submit demo order request" fields={[
+    {account && instruments.some(row => row.quote && row.source!=="kraken-spot") && <ActionForm label="Submit demo order request" fields={[
       { name: "symbol", label: "Instrument symbol" }, { name: "side", label: "Side (buy or sell)", pattern: "buy|sell" },
       { name: "lots", label: "Volume (lots)", pattern: "[0-9]+([.][0-9]{1,10})?" },
     ]} run={async ({ symbol, side, lots }) => {
       const instrument = instruments.find(row => row.symbol === symbol);
+      if (instrument?.source==="kraken-spot") throw new Error("Live reference prices cannot execute in the demo account.");
       const quote = instrument?.quote as Row | undefined;
       if (!quote || Date.parse(String(quote.validUntil)) <= Date.now()) throw new Error("No current broker quote for this instrument.");
       const result = await post(`accounts/${account}/orders`, {
@@ -429,6 +430,7 @@ export function AdminWorkspace({ page }: { page: string }) {
     {page === "/spreads" && data.status !== 401 && <div className="stack">
       <Panel title="Propose demo spread · Catalog role"><ActionForm label="Propose policy" fields={[
         { name: "instrument", label: "Instrument ID" }, { name: "providerSymbol", label: "Replay source symbol" },
+        { name: "provider", label: "Source (sourced-replay or kraken-spot)", pattern:"sourced-replay|kraken-spot" },
         { name: "tick", label: "Approved price tick" }, { name: "spreadTicks", label: "Approved spread floor in ticks" },
         { name: "maxSpreadTicks", label: "Approved spread cap in ticks (0 for fixed width)", pattern:"[0-9]+" },
         { name: "maxAgeMs", label: "Approved maximum quote age in milliseconds" },
@@ -436,9 +438,9 @@ export function AdminWorkspace({ page }: { page: string }) {
         { name: "maxMoveBps", label: "Approved maximum midpoint move in basis points" },
         { name: "recoveryTicks", label: "Approved consecutive recovery observations" },
       ]} run={async values => {
-        const { instrument, providerSymbol, tick, maxSpreadTicks, ...rules } = values;
+        const { instrument, providerSymbol, provider, tick, maxSpreadTicks, ...rules } = values;
         const result = await request(`admin/market/instruments/${encodeURIComponent(instrument)}/policies`, {
-          providerSymbol, tick, ...Object.fromEntries(Object.entries(rules).map(([key, value]) => [key, Number(value)])),
+          providerSymbol, provider, tick, ...Object.fromEntries(Object.entries(rules).map(([key, value]) => [key, Number(value)])),
           ...(Number(maxSpreadTicks)>0 ? {maxSpreadTicks:Number(maxSpreadTicks)} : {}),
         });
         return `Proposal recorded · ${show(result.id)}`;

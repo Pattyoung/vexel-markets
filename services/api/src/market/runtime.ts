@@ -5,6 +5,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { AuthService } from "../auth";
 import { ConnectionManager } from "./connection";
 import { ReplayProvider, replayProvider } from "./provider";
+import { KrakenProvider, krakenProvider } from "./kraken";
 import { MarketStore } from "./store";
 
 @Injectable()
@@ -13,6 +14,11 @@ export class MarketRuntime implements OnApplicationBootstrap, BeforeApplicationS
   private manager?: ConnectionManager;
   private timer?: NodeJS.Timeout;
   private cycle?: Promise<void>;
+  private liveManager?: ConnectionManager;
+  private liveTimer?: NodeJS.Timeout;
+  private liveCycle?: Promise<void>;
+  private liveSymbols="";
+  private refreshAt=0;
   private sockets?: WebSocketServer;
   private server?: Server;
 
@@ -20,6 +26,16 @@ export class MarketRuntime implements OnApplicationBootstrap, BeforeApplicationS
 
   async onApplicationBootstrap() {
     await this.market.guard(replayProvider, "feed_starting");
+    await this.market.guard(krakenProvider,"feed_starting");
+    if (process.env.KRAKEN_LIVE_FEED==="enabled") {
+      this.liveTimer=setInterval(()=>{
+        if (this.liveCycle) return;
+        this.liveCycle=this.updateLive().catch(async ()=>{
+          this.logger.warn("Live feed processing failed");
+          await this.market.guard(krakenProvider,"feed_processing_error").catch(()=>{});
+        }).finally(()=>{this.liveCycle=undefined;});
+      },100);
+    }
     const file = process.env.DEMO_REPLAY_FILE;
     if (!file) return;
     this.manager = new ConnectionManager(new ReplayProvider(file), this.market);
@@ -30,6 +46,20 @@ export class MarketRuntime implements OnApplicationBootstrap, BeforeApplicationS
         await this.market.guard(replayProvider, "feed_processing_error").catch(() => {});
       }).finally(() => { this.cycle = undefined; });
     }, 100);
+  }
+
+  private async updateLive() {
+    const now=Date.now();
+    if (now>=this.refreshAt) {
+      this.refreshAt=now+5000;
+      const symbols=await this.market.liveSymbols();
+      if (symbols.join(",")!==this.liveSymbols) {
+        await this.liveManager?.close();
+        this.liveManager=symbols.length ? new ConnectionManager(new KrakenProvider(symbols),this.market,5000) : undefined;
+        this.liveSymbols=symbols.join(",");
+      }
+    }
+    await this.liveManager?.cycle(Date.now());
   }
 
   attach(server: Server) {
@@ -64,7 +94,7 @@ export class MarketRuntime implements OnApplicationBootstrap, BeforeApplicationS
         }
         const payload = monitor
           ? { type: "monitor", ...await this.market.admin() }
-          : { type: "quotes", mode: "demo", source: replayProvider, instruments: await this.market.snapshot() };
+          : { type: "quotes", mode: "demo", source: "per_instrument", instruments: await this.market.snapshot() };
         const update = JSON.stringify(payload);
         if (ws.bufferedAmount > 128 * 1024) ws.close(1013, "Consumer too slow");
         else if (last !== update && ws.readyState === WebSocket.OPEN) {
@@ -95,10 +125,13 @@ export class MarketRuntime implements OnApplicationBootstrap, BeforeApplicationS
 
   async beforeApplicationShutdown() {
     clearInterval(this.timer);
+    clearInterval(this.liveTimer);
     this.server?.off("upgrade", this.upgrade);
     for (const ws of this.sockets?.clients ?? []) ws.terminate();
     this.sockets?.close();
     await this.cycle;
     await this.manager?.close();
+    await this.liveCycle;
+    await this.liveManager?.close();
   }
 }

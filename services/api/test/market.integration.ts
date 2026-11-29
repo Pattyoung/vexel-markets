@@ -735,4 +735,34 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   expect((await call(tradingEndpoint+"/positions",token)).body.positions).toEqual([]);
   expect((await db.pool.query("SELECT count(*)::int AS count FROM vexel.execution_fills WHERE position_id=$1",[riskTrade.body.positionId])).rows[0].count).toBe(2);
   expect((await call(reports+"/reconciliation",finance)).body).toMatchObject({reconciled:true,exceptions:[]});
+  // Synthetic PostgreSQL fixture exercises the permission boundary, never the real provider.
+  const livePolicy=await call(`/admin/market/instruments/${id}/policies`,catalog,{provider:"kraken-spot",
+    providerSymbol:"BTC/USD",tick:"0.01",spreadTicks:3,maxSpreadTicks:6,maxAgeMs:6000,
+    futureSkewMs:0,maxMoveBps:100,recoveryTicks:2});
+  expect(livePolicy.status).toBe(201);
+  expect((await call(`/admin/market/policies/${livePolicy.body.id}/approval`,ops,{reason:"Synthetic isolation fixture"})).status).toBe(201);
+  const liveTick=async (n:number)=>{
+    const t=Date.now();
+    return market.ingest({provider:"kraken-spot",dataset:"kraken-spot-wsv2-book",symbol:"BTC/USD",
+      epoch,sourceSequence:String(n),sourceAt:new Date(t).toISOString(),receivedAt:t,replayAt:t,
+      raw:{syntheticFixture:true},bid:"100.14",ask:"100.16"});
+  };
+  await liveTick(1);
+  expect((await market.snapshot()).find(row=>row.instrumentId===id))
+    .toMatchObject({pricingStatus:"LIVE_PERMISSION_PENDING",quote:null});
+  const liveRights=await propose("entitlement",{provider:"kraken-spot",feed:"kraken-spot-wsv2-book",providerSymbol:"BTC/USD",
+    liveStatus:"LIVE_AUTHORIZED",internalUse:true,customerDisplay:true,derivedPricing:true,commercialExecution:true,
+    agreementReference:"synthetic internal test fixture only"});
+  expect((await transition(rights,"retire",ops)).status).toBe(201);
+  expect((await transition(liveRights,"review",finance)).status).toBe(201);
+  expect((await transition(liveRights,"activate",ops)).status).toBe(201);
+  await liveTick(2);
+  await liveTick(3);
+  const approvedLive=(await market.snapshot()).find(row=>row.instrumentId===id);
+  expect(approvedLive).toMatchObject({pricingStatus:"LIVE_AUTHORIZED",quote:{bid:"100.13",ask:"100.16",executionEligible:false}});
+  expect(await db.transaction(client=>market.lockUsableQuote(client,id,approvedLive.quote.id))).toBeUndefined();
+  expect((await call(path,token,{...open,quoteId:approvedLive.quote.id},randomUUID())).body)
+    .toMatchObject({status:"rejected",quoteId:null,displayedPrice:null,executionId:null});
+  await market.guard("kraken-spot","feed_disconnected");
+  expect((await market.snapshot()).find(row=>row.instrumentId===id)).toMatchObject({pricingStatus:"UNAVAILABLE",quote:null});
 });

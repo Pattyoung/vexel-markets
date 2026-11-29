@@ -41,6 +41,8 @@ export class LedgerService {
       const accountIds = [source, destination].filter((id): id is string => id !== null);
       await lockAccounts(client, customer, accountIds, command.currency);
       if (source) {
+        const positions = await client.query("SELECT 1 FROM vexel.execution_positions WHERE account_id=$1 AND remaining_lots<>0 LIMIT 1", [source]);
+        if (positions.rowCount) throw new ConflictException("Cash out is unavailable with open positions");
         const { rows: [funds] } = await client.query<{ sufficient: boolean }>(
           "SELECT balance >= $2::numeric AS sufficient FROM vexel.account_balances WHERE account_id=$1", [source, amount],
         );

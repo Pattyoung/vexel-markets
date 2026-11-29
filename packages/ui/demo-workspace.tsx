@@ -133,6 +133,8 @@ export function CustomerWorkspace({ page, terminal = false }: { page: string; te
   const [selected, select] = useState("");
   const id = selected || String(list[0]?.id ?? "");
   const risk = useData(id ? `accounts/${id}/risk` : "");
+  const valuations = useData(id && terminal ? `accounts/${id}/valuation` : "");
+  const offers = useData(id && terminal ? `accounts/${id}/requotes` : "");
   const cash = useData(id && !terminal ? `accounts/${id}/transactions` : "");
   const orders = useData(id && terminal ? `accounts/${id}/orders` : "");
   const market = useData(terminal && accounts.data.value ? "market/snapshot" : "", 2000);
@@ -151,16 +153,30 @@ export function CustomerWorkspace({ page, terminal = false }: { page: string; te
     <Readout data={accounts.data}>{() => <>
       <div className="flow"><Button onClick={() => void sessionAction("create")}>Create virtual USD account</Button><Button variant="outline" onClick={() => void sessionAction("logout")}>Sign out</Button></div>
       {notice && <State title={notice} />}
-      {unresolved && <Button variant="outline" onClick={() => void retry().then(result => { if (result) { setNotice(`Original request: ${show(result.status)} · ${show(result.orderId ?? result.id)}`); cash.reload(); risk.reload(); orders.reload(); } }, error => setNotice(error.message))}>Retry original request</Button>}
+      {unresolved && <Button variant="outline" onClick={() => void retry().then(result => { if (result) { setNotice(`Original request: ${show(result.status)} · ${show(result.orderId ?? result.id)}`); cash.reload(); risk.reload(); orders.reload(); offers.reload(); valuations.reload(); } }, error => setNotice(error.message))}>Retry original request</Button>}
       {!id ? <State title="No demo trading accounts yet" /> :
         <label className="field">Demo account<select value={id} onChange={event => select(event.target.value)}>{list.map(account => <option key={String(account.id)} value={String(account.id)}>{String(account.id)} · {String(account.status)}</option>)}</select></label>}
     </>}</Readout>
     {id && <Panel title="Account risk"><Readout data={risk.data}>{value => <>
       <p>Virtual balance · {show(value.balance)} {show(value.currency)}</p>
-      <p className="fine">Equity, margin and trading remain unavailable pending policy approval.</p>
+      {terminal && <Readout data={valuations.data}>{state => {
+        const mark = state.valuation as Row | null;
+        return mark ? <Records label="Portfolio valuation" rows={[{ ...state,...mark }]} fields={["realizedPnl","unrealizedPnl","equity","usedMargin","freeMargin"]} />
+          : <p className="fine">Portfolio valuation is unavailable for this account.</p>;
+      }}</Readout>}
     </>}</Readout></Panel>}
     {terminal ? <>
-      <Panel title="Sourced replay quotes"><Readout data={market.data}>{value => <MarketOrders instruments={rowsFrom(value, "instruments")} account={id} post={post} refresh={orders.reload} />}</Readout></Panel>
+      <Panel title="Sourced replay quotes"><Readout data={market.data}>{value => <MarketOrders instruments={rowsFrom(value, "instruments")} account={id} post={post} refresh={() => { orders.reload(); offers.reload(); valuations.reload(); }} />}</Readout></Panel>
+      {id && <Panel title="Requote offers"><Readout data={offers.data}>{value => {
+        const outstanding = rowsFrom(value,"offers").filter(row => row.status === "offered");
+        return outstanding.length ? outstanding.map(row => <div className="flow" key={String(row.id)}>
+          <span>{show(row.side)} · {show(row.lots)} lots · {show(row.price)} · expires {show(row.expiresAt)}</span>
+          {["accept","reject"].map(action => <Button key={action} variant="outline" disabled={unresolved} onClick={() => {
+            void post(`accounts/${id}/requotes/${row.id}/${action}`, {}).then(result => setNotice(`Requote result · ${show(result.status)}`),
+              error => setNotice(error.message)).finally(() => { offers.reload(); orders.reload(); valuations.reload(); risk.reload(); });
+          }}>{action === "accept" ? "Accept price" : "Reject offer"}</Button>)}
+        </div>) : <State title="No outstanding requote offers" />;
+      }}</Readout></Panel>}
       {id && <Panel title="Order decisions"><Readout data={orders.data}>{value => <Records label="Order history" rows={rowsFrom(value, "decisions")} fields={["type", "side", "lots", "requestedPrice", "status", "reason"]} />}</Readout></Panel>}
     </> : id && <>
       {(page === "/deposits" || page === "/withdrawals" || page === "/transfers") && <Panel title="Virtual funds only">
@@ -182,7 +198,7 @@ export function CustomerWorkspace({ page, terminal = false }: { page: string; te
 type Post = (path: string, payload: Row) => Promise<Row>;
 function MarketOrders({ instruments, account, post, refresh }: { instruments: Row[]; account: string; post: Post; refresh: () => void }) {
   return <>
-    <Records label="Replay instruments" rows={instruments.map(row => ({ ...row, ...(row.quote as Row ?? {}) }))} fields={["symbol", "status", "bid", "ask", "validUntil"]} />
+    <Records label="Replay instruments" rows={instruments.map(row => ({ ...row, ...(row.quote as Row ?? {}) }))} fields={["symbol", "status", "bid", "ask", "executionEligible", "validUntil"]} />
     <p className="fine">Demo orders record an admission decision. Fills, open positions, protection and position changes require approved execution rules.</p>
     {account && instruments.some(row => row.quote) && <ActionForm label="Submit demo order request" fields={[
       { name: "symbol", label: "Instrument symbol" }, { name: "side", label: "Side (buy or sell)", pattern: "buy|sell" },
@@ -222,18 +238,19 @@ const adminViews: Record<string, { path: string; keys: string[] }> = {
 export function AdminWorkspace({ page }: { page: string }) {
   const [filter, setFilter] = useState("");
   const [sessionError, setSessionError] = useState("");
+  const authority = page === "/pricing";
   const positions = page === "/positions" || page === "/internal-dealing-book";
   const view = Object.hasOwn(adminViews, page) ? adminViews[page] : adminViews["/"];
-  const path = positions && filter ? `admin/dealing/instruments/${encodeURIComponent(filter)}/${page === "/positions" ? "positions" : "history"}` : view.path;
+  const path = authority && filter ? `admin/trading-authority/instruments/${encodeURIComponent(filter)}` : positions && filter ? `admin/dealing/instruments/${encodeURIComponent(filter)}/${page === "/positions" ? "positions" : "history"}` : view.path;
   const { data, reload } = useData(path);
   if (data.status === 401) return <DemoSignIn staff done={reload} />;
-  const keyList = positions && filter ? ["rows"] : view.keys;
+  const keyList = authority && filter ? ["versions"] : positions && filter ? ["rows"] : view.keys;
   return <div className="stack">
     <div className="flow"><Button variant="outline" onClick={reload}>Refresh</Button><Button variant="outline" onClick={() => {
       void request("auth/logout", {}).then(reload, error => setSessionError(error.message));
     }}>Sign out</Button></div>
     {sessionError && <State title={sessionError} error />}
-    {positions && <Panel title="Instrument lookup"><ActionForm label="Load instrument records" fields={[{ name: "instrument", label: "Instrument ID" }]} run={async values => {
+    {(positions || authority) && <Panel title="Instrument lookup"><ActionForm label="Load instrument records" fields={[{ name: "instrument", label: "Instrument ID" }]} run={async values => {
       setFilter(values.instrument.trim()); return "Instrument filter applied.";
     }} /></Panel>}
     <Readout data={data}>{value => <>
@@ -243,6 +260,28 @@ export function AdminWorkspace({ page }: { page: string }) {
       {value.valuation !== undefined && <p className="fine">Monetary valuation requires an approved policy.</p>}
       {page === "/risk" && <p className="fine">Rule alerts and enforcement await approved risk policy. Feed alerts are available in Market data.</p>}
     </>}</Readout>
+    {authority && <div className="stack">
+      <Panel title="Propose trading authority · Catalog role"><ActionForm label="Propose version" fields={[
+        { name:"instrument",label:"Instrument ID" }, { name:"kind",label:"Specification, entitlement, execution or risk" },
+        { name:"effectiveFrom",label:"Effective from (ISO 8601)" }, { name:"effectiveTo",label:"Effective to (ISO 8601)" },
+        { name:"terms",label:"Policy terms (JSON object)" },
+      ]} run={async ({instrument,kind,effectiveFrom,effectiveTo,terms}) => {
+        const result = await request(`admin/trading-authority/instruments/${encodeURIComponent(instrument) }`, {
+          kind,effectiveFrom,effectiveTo,terms:JSON.parse(terms),
+        });
+        reload();
+        return `Proposal recorded · ${show(result.id)}`;
+      }} /></Panel>
+      <Panel title="Review and activation"><ActionForm label="Record decision" fields={[
+        { name:"id",label:"Version ID" }, { name:"action",label:"Review, activate or retire" },
+        { name:"reason",label:"Decision reason or evidence reference" },
+      ]} run={async ({id,action,reason}) => {
+        if (!["review","activate","retire"].includes(action)) throw new Error("Enter review, activate or retire");
+        const result = await request(`admin/trading-authority/versions/${encodeURIComponent(id)}/${action}`, {reason});
+        reload();
+        return `Version ${show(result.status)}`;
+      }} /></Panel>
+    </div>}
     {page === "/spreads" && data.status !== 401 && <div className="stack">
       <Panel title="Propose demo spread · Catalog role"><ActionForm label="Propose policy" fields={[
         { name: "instrument", label: "Instrument ID" }, { name: "providerSymbol", label: "Replay source symbol" },

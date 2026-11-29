@@ -1,6 +1,6 @@
 # Demo execution readiness
 
-**Status** Order admission and rejection are implemented. Execution policy approval is pending. No fill, requote, pending order, position change or financial posting can result from this path.
+**Status** The bounded, governed demo lane can commit exact-price market fills and accepted requotes with valid authority. See [trading authority and valuation](TRADING_AUTHORITY_AND_VALUATION.md) for the policy schema, restrictions, staff controls and settlement boundary.
 
 The engine contract remains pure B-book with instant internal execution. Vexel is the sole counterparty. Quotes originate in the broker pricing module. The implementation contains no external execution or hedging path.
 
@@ -12,9 +12,9 @@ The engine contract remains pure B-book with instant internal execution. Vexel i
 | GET | /accounts/:accountId/orders with an optional before cursor |
 | GET | /accounts/:accountId/order-requests/:key |
 
-A submission uses the authenticated customer, Idempotency-Key, instrumentId, quoteId, type, side, lots and requestedPrice. Lots and requested price are positive decimal strings. The receipt distinguishes a stored quote's displayed side price from the submitted request price. The receipt has explicit null execution fields. HTTP 201 records an order decision with status rejected. Authentication, malformed input and ownership failures are HTTP errors. Matching retries return the committed decision. Changed requests with the same key return 409. After an uncertain response, use lookup or retry the original key.
+A submission uses the authenticated customer, Idempotency-Key, instrumentId, quoteId, type, side, lots and requestedPrice. Lots and requested price are positive decimal strings. The receipt distinguishes a stored quote's displayed side price from the submitted request price. The receipt has explicit null execution fields until a fill commits. HTTP 201 records a decision. An unfilled decision can include a separate requote offer. Authentication, malformed input and ownership failures are HTTP errors. Matching retries return the committed decision. Changed requests with the same key return 409. After an uncertain response, use lookup or retry the original key.
 
-The service locks the actor, customer and account before reading the idempotency record. It uses the existing broker quote guard to check the listed instrument, quote head, active pricing policy and expiry against PostgreSQL time. It rejects even a usable quote until the remaining policies are approved. The decision and linked audit record commit together.
+The service locks the actor, customer and account before reading the idempotency record. It uses the existing broker quote guard to check the listed instrument, quote head, active pricing policy and expiry against PostgreSQL time. It rejects a usable quote when any applicable authority or eligibility check fails. The decision and linked audit record commit together.
 
 ## Decisions blocking execution
 

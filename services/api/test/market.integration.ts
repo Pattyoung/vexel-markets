@@ -6,6 +6,7 @@ import { createApp } from "../src/app";
 import { hashPassword, staffTotp } from "../src/auth";
 import { DealingBook, reconcileBook } from "../src/dealing/book";
 import { Database } from "../src/database";
+import { GovernedExecution } from "../src/execution/governed";
 import { MarketStore } from "../src/market/store";
 import { migrate } from "../src/migration-runner";
 
@@ -22,7 +23,7 @@ const sockets: WebSocket[] = [];
 beforeAll(async () => {
   app = await createApp({
     async evaluate(client, request, position) {
-      if (!executionFixture) return undefined;
+      if (!executionFixture) return new GovernedExecution().evaluate(client,request,position);
       const { rows: [state] } = await client.query(`
         SELECT b.balance::numeric-t.used_margin >= 50 AS has_margin
         FROM vexel.account_balances b JOIN vexel.trade_account_totals t USING (account_id) WHERE b.account_id=$1`,
@@ -110,10 +111,12 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   const start = Date.now();
   const ingest = async (n: number, offset = 0) => {
     const now = Date.now();
+    const referenceBid = n>=7 ? "100.14" : "100.04";
+    const referenceAsk = n>=7 ? "100.16" : "100.06";
     return market.ingest({
-    provider: "sourced-replay", symbol, dataset: "synthetic-test-fixture", epoch, raw: { n, bid: "100.04", ask: "100.06" },
+    provider: "sourced-replay", symbol, dataset: "synthetic-test-fixture", epoch, raw: { n, bid: referenceBid, ask: referenceAsk },
     sourceAt: new Date(start + n).toISOString(), receivedAt: now, replayAt: now + offset,
-    bid: "100.04", ask: "100.06",
+    bid: referenceBid, ask: referenceAsk,
     });
   };
   const quotes = stream(catalog, "quotes", message => message.instruments.some((entry: any) => entry.instrumentId === id && entry.status === "available"));
@@ -261,4 +264,94 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   expect(bundle).toEqual({ fills: 3, allocations: 3, outbox: 3, journals: 4 });
   expect((await db.pool.query("SELECT position_lots::numeric=0 AS flat FROM vexel.dealing_positions WHERE position_id=$1",
     [positionId])).rows[0].flat).toBe(true);
+  executionFixture = false;
+  const finance = await staff("finance");
+  const startAt = new Date(Date.now()-1000).toISOString();
+  const endAt = new Date(Date.now()+60000).toISOString();
+  const sessionWindow = { sessionFrom: startAt,sessionTo: endAt };
+  const feed = { provider:"sourced-replay",feed:"synthetic-test-fixture",...sessionWindow };
+  const authorityPath = "/admin/trading-authority";
+  const propose = async (kind: string,terms: object) => {
+    const response = await call(`${authorityPath}/instruments/${id}`,catalog,
+      { kind,terms,effectiveFrom:startAt,effectiveTo:endAt });
+    expect(response.status).toBe(201);
+    return response.body.id;
+  };
+  const transition = (version: string,action: string,who: string) =>
+    call(`${authorityPath}/versions/${version}/${action}`,who,{ reason:"Integration fixture authority" });
+  const spec = await propose("specification",{ ...feed,method:"linear",profitCurrency:"USD",
+    contractSize:"100",minLots:"0.01",maxLots:"1",lotStep:"0.01",tickSize:"0.01",pricePrecision:2,
+    feeTreatment:"none",financingTreatment:"none" });
+  expect((await transition(spec,"activate",ops)).status).toBe(409);
+  expect((await call(path,token,open,randomUUID())).body.reason).toBe("execution_policy_unavailable");
+  const entitlement = await propose("entitlement",{ ...feed,permission:"demo_execution",redistribution:true,maxAgeMs:6000 });
+  const execution = await propose("execution",{ model:"instant",marketOrders:true,exactPrice:true,requote:true,requoteMs:5000,
+    settlementRounding:"half_away_from_zero",customerOffset:"fixture_trade_offset",
+    brokerSettlement:"fixture_trade_offset",brokerPnl:"fixture_dealing_pnl" });
+  const risk = await propose("risk",{ fixedMarginPerLot:"100",maxAccountLots:"1",maxGrossLots:"20" });
+  for (const version of [spec,entitlement,execution,risk]) {
+    expect((await transition(version,"review",catalog)).status).toBe(403);
+    expect((await transition(version,"review",finance)).status).toBe(201);
+    expect((await transition(version,"activate",ops)).status).toBe(201);
+  }
+  await ingest(7);
+  const replacement = (await market.snapshot()).find(row=>row.instrumentId===id)?.quote;
+  expect(replacement).toMatchObject({ ask:"100.16",bid:"100.13",executionEligible:true });
+  const requoteKey = randomUUID();
+  const offered = await call(path,token,open,requoteKey);
+  expect(offered.body).toMatchObject({ executionId:null,requote:{ price:"100.16",quoteId:replacement.id } });
+  expect((await call(path,token,open,requoteKey)).body).toEqual(offered.body);
+  const acceptancePath = `/accounts/${account}/requotes/${offered.body.requote.id}/accept`;
+  const acceptanceKey = randomUUID();
+  const committed = await call(acceptancePath,token,{},acceptanceKey);
+  expect(committed.body).toMatchObject({ status:"filled",executedPrice:"100.16",contractVersion:spec,
+    entitlementVersion:entitlement,executionPolicyVersion:execution,riskPolicyVersion:risk });
+  expect((await call(acceptancePath,token,{},acceptanceKey)).body).toEqual(committed.body);
+  expect((await call(acceptancePath,token,{},randomUUID())).status).toBe(409);
+  const shortFill = await call(path,token,{...open,side:"sell",quoteId:replacement.id,requestedPrice:"100.13"},randomUUID());
+  expect(shortFill.body).toMatchObject({status:"filled",executedPrice:"100.13"});
+  const valuationPath = `/accounts/${account}/valuation`;
+  expect((await call(valuationPath,token)).body).toMatchObject({ balance:"49.7",usedMargin:"20",
+    valuation:{ unrealizedPnl:"-0.6",equity:"49.1",freeMargin:"29.1",
+      exposure:[{instrument:id,netLots:"0",grossLots:"0.2"}] } });
+  const second = await call(path,token,open,randomUUID());
+  const expiredId = second.body.requote.id;
+  const withdrawn = await call(`/accounts/${account}/withdrawals`,token,{ currency:"USD",amount:"1" },randomUUID());
+  expect(withdrawn.status).toBe(409);
+  const reject = await call(path,token,open,randomUUID());
+  expect((await call(`/accounts/${account}/requotes/${reject.body.requote.id}/reject`,token,{})).body.status).toBe("rejected");
+  expect((await call(`/accounts/${account}/requotes/${reject.body.requote.id}/accept`,token,{},randomUUID())).status).toBe(409);
+
+  const offersPath = `/accounts/${account}/requotes`;
+  const delay = Math.max(0,Date.parse(second.body.requote.expiresAt)-Date.now()+30);
+  await new Promise(resolve=>setTimeout(resolve,delay));
+  expect((await call(offersPath,token)).body.offers).toContainEqual(expect.objectContaining({id:expiredId,status:"expired"}));
+  expect((await call(`${offersPath}/${expiredId}/accept`,token,{},randomUUID())).status).toBe(409);
+  await market.guard("sourced-replay","feed_disconnected");
+  expect((await call(valuationPath,token)).body.valuation).toBeNull();
+
+  const successor = await propose("specification",{ ...feed,method:"linear",profitCurrency:"USD",
+    contractSize:"200",minLots:"0.01",maxLots:"1",lotStep:"0.01",tickSize:"0.01",pricePrecision:2,
+    feeTreatment:"none",financingTreatment:"none" });
+  expect((await transition(successor,"review",finance)).status).toBe(201);
+  expect((await transition(successor,"activate",ops)).status).toBe(409);
+  expect((await transition(spec,"retire",ops)).status).toBe(201);
+  expect((await transition(successor,"activate",ops)).status).toBe(201);
+  await ingest(8);
+  await ingest(9);
+  const afterExpiry = (await market.snapshot()).find(row=>row.instrumentId===id)?.quote;
+  expect(afterExpiry).toMatchObject({ executionEligible:true });
+  const reduction = await call(path,token,{...open,side:"sell",quoteId:afterExpiry.id,
+    requestedPrice:"100.13",positionId:committed.body.positionId,lots:"0.04"},randomUUID());
+  expect(reduction.body).toMatchObject({status:"filled",contractVersion:spec});
+  const {rows:[settled]} = await db.pool.query(`SELECT f.realized_pnl::text,count(j.book)::int AS journals
+    FROM vexel.execution_fills f JOIN vexel.trade_journals j ON j.execution_id=f.id AND j.amount=abs(f.realized_pnl)
+    WHERE f.id=$1 GROUP BY f.id`,[reduction.body.executionId]);
+  expect(settled).toEqual({realized_pnl:"-0.12",journals:2});
+  expect((await transition(entitlement,"retire",ops)).status).toBe(201);
+  expect((await call(valuationPath,token)).body).toMatchObject({valuation:null,reason:"governed_mark_unavailable"});
+  expect((await call(path,token,{...open,quoteId:afterExpiry.id,requestedPrice:"100.16"},randomUUID())).body.reason)
+    .toBe("execution_policy_unavailable");
+  expect((await db.pool.query("SELECT contract_version,risk_version_id FROM vexel.execution_fills WHERE id=$1",
+    [committed.body.executionId])).rows[0]).toEqual({contract_version:spec,risk_version_id:risk});
 });

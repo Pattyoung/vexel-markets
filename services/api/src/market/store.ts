@@ -2,6 +2,8 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { ApiContext } from "../context";
+import { effectiveAuthority } from "../execution/authority";
+import { entitledQuote } from "../execution/governed";
 import { audit, Database, lockActor } from "../database";
 import { atoms, price, sourceTime, unavailable, type FeedState, type Policy } from "./pricing";
 import { replayProvider, type Delivery } from "./provider";
@@ -120,12 +122,19 @@ export class MarketStore {
       FROM vexel.instruments i LEFT JOIN vexel.market_heads h ON h.instrument_id=i.id
       LEFT JOIN vexel.broker_quotes q ON q.id=(h.state->>'quoteId')::uuid AND h.state->>'status'='available' AND q.valid_until>clock_timestamp()
       WHERE i.listed ORDER BY i.symbol`);
-    return rows;
+    return this.db.transaction(async client => {
+      for (const row of rows) {
+        if (!row.quote) continue;
+        const authority = await effectiveAuthority(client,row.instrumentId);
+        row.quote.executionEligible = Boolean(authority && await entitledQuote(client,row.instrumentId,row.quote.id,authority));
+      }
+      return rows;
+    });
   }
 
   async history(instrument: string) {
     const { rows } = await this.db.pool.query(`SELECT id,bid::text,ask::text,policy_id AS "policyId",
-      published_at AS "publishedAt",valid_until AS "validUntil" FROM vexel.broker_quotes
+      published_at AS "publishedAt",valid_until AS "validUntil",false AS "executionEligible" FROM vexel.broker_quotes
       WHERE instrument_id=$1 ORDER BY published_at DESC,id DESC LIMIT 100`, [instrument]);
     return rows;
   }
@@ -148,7 +157,7 @@ export class MarketStore {
   }
 
   // The future execution transaction must lock the same head and retain that lock until commit.
-  async lockUsableQuote(client: PoolClient, instrument: string, quote: string) {
+  async lockUsableQuote(client: PoolClient, instrument: string, quote?: string) {
     const listed = await client.query("SELECT id FROM vexel.instruments WHERE id=$1 AND listed FOR SHARE", [instrument]);
     if (!listed.rowCount) return undefined;
     const head = await client.query(`SELECT h.instrument_id FROM vexel.market_heads h
@@ -157,7 +166,7 @@ export class MarketStore {
     return (await client.query(`SELECT q.id,q.bid::text,q.ask::text,q.policy_id AS "policyId",q.valid_until AS "validUntil"
       FROM vexel.market_heads h JOIN vexel.instruments i ON i.id=h.instrument_id
       JOIN vexel.broker_quotes q ON q.instrument_id=h.instrument_id AND q.policy_id=h.policy_id
-      WHERE h.instrument_id=$1 AND q.id=$2 AND q.id=(h.state->>'quoteId')::uuid
-        AND i.listed AND h.state->>'status'='available' AND q.valid_until>clock_timestamp()`, [instrument, quote])).rows[0];
+      WHERE h.instrument_id=$1 AND ($2::uuid IS NULL OR q.id=$2) AND q.id=(h.state->>'quoteId')::uuid
+        AND i.listed AND h.state->>'status'='available' AND q.valid_until>clock_timestamp()`, [instrument, quote ?? null])).rows[0];
   }
 }

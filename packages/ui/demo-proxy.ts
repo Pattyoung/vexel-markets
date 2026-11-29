@@ -5,11 +5,11 @@ function allowed(mode: Mode, method: string, path: string) {
   if (method === "POST" && path === "auth/logout") return mode !== "public";
   if (mode === "public") return method === "POST" && path === "onboarding/registrations";
   if (mode === "customer") return method === "GET"
-    ? /^(me|accounts|market\/snapshot|accounts\/[\da-f-]+(?:\/(?:risk|transactions|orders|order-requests\/[\w-]+))?)$/.test(path)
-    : /^(accounts|accounts\/[\da-f-]+\/(?:deposits|withdrawals|orders)|transfers)$/.test(path);
+    ? /^(me|accounts|market\/snapshot|accounts\/[\da-f-]+(?:\/(?:risk|valuation|requotes|transactions|orders|order-requests\/[\w-]+))?)$/.test(path)
+    : /^(accounts|accounts\/[\da-f-]+\/(?:deposits|withdrawals|orders|requotes\/[\da-f-]+\/(?:accept|reject))|transfers)$/.test(path);
   return method === "GET"
-    ? /^admin\/(?:users|customers|accounts|instruments|orders|market|risk|audit-events|reconciliation|operations|operations\/[\da-f-]+\/journals|dealing\/(?:exposure|instruments\/[\da-f-]+\/(?:positions|history)))$/.test(path)
-    : /^admin\/market\/(?:instruments\/[\da-f-]+\/policies|policies\/[\da-f-]+\/approval)$/.test(path);
+    ? /^admin\/(?:users|customers|accounts|instruments|orders|market|risk|trading-authority\/instruments\/[\da-f-]+|audit-events|reconciliation|operations|operations\/[\da-f-]+\/journals|dealing\/(?:exposure|instruments\/[\da-f-]+\/(?:positions|history)))$/.test(path)
+    : /^admin\/(?:trading-authority\/(?:instruments\/[\da-f-]+|versions\/[\da-f-]+\/(?:review|activate|retire))|market\/(?:instruments\/[\da-f-]+\/policies|policies\/[\da-f-]+\/approval))$/.test(path);
 }
 
 const bodyLimit = 4096;

@@ -12,6 +12,8 @@ import { LedgerService } from "./ledger";
 
 import { AdminOrdersController, OrderController } from "./execution/controller";
 import { EXECUTION_POLICY, ExecutionWriter, type ExecutionPolicy } from "./execution/writer";
+import { TradingAuthority, TradingAuthorityController } from "./execution/authority";
+import { GovernedExecution } from "./execution/governed";
 import { OrderAdmission } from "./execution/admission";
 import { DealingBook } from "./dealing/book";
 import { DealingController } from "./dealing/controller";
@@ -22,9 +24,10 @@ import { MarketStore } from "./market/store";
 
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }])],
-  controllers: [IdentityController, CustomerController, AdminController, HealthController, MarketController, OrderController, DealingController, RiskController, AdminOrdersController],
+  controllers: [IdentityController, CustomerController, AdminController, HealthController, MarketController, OrderController, DealingController, RiskController, AdminOrdersController, TradingAuthorityController],
   providers: [
-    Database, AuthService, AccountsService, LedgerService, AdminService, MarketStore, MarketRuntime, OrderAdmission, DealingBook, ExecutionWriter,
+    Database, AuthService, AccountsService, LedgerService, AdminService, MarketStore, MarketRuntime, OrderAdmission, DealingBook, ExecutionWriter, TradingAuthority, GovernedExecution,
+    { provide: EXECUTION_POLICY, useExisting: GovernedExecution },
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: AccessGuard },
   ],

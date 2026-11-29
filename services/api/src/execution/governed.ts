@@ -1,6 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import type { PoolClient } from "pg";
 import { effectiveAuthority, type Authority } from "./authority";
+import { convert, financeVersion, isCurrency, settlement } from "../fx";
 import type { ExecutionPolicy, ExecutionRequest } from "./writer";
 
 const decimal = /^(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,10})?$/;
@@ -33,42 +34,62 @@ export async function entitledQuote(client: PoolClient, instrument: string, quot
 }
 
 export async function portfolio(client: PoolClient, account: string) {
-  const { rows: [balance] } = await client.query(`SELECT trim_scale(b.balance)::text AS balance,
+  const { rows: [balance] } = await client.query(`SELECT b.currency,trim_scale(b.balance)::text AS balance,
     trim_scale(t.realized_pnl)::text AS "realizedPnl",trim_scale(t.used_margin)::text AS "usedMargin"
     FROM vexel.account_balances b JOIN vexel.trade_account_totals t USING (account_id) WHERE b.account_id=$1`, [account]);
   const { rows } = await client.query(`SELECT p.position_id,p.instrument_id,p.remaining_lots::text,p.contract_version,
     s.terms AS spec, q.id AS quote, CASE WHEN p.remaining_lots>0 THEN q.bid ELSE q.ask END AS mark,
-    first_fill.price AS entry
+    first_fill.price AS entry, first_fill.fx_settlement_required AS governed_fx
     FROM vexel.execution_positions p
     JOIN vexel.execution_fills first_fill ON first_fill.position_id=p.position_id AND first_fill.position_version=1
     LEFT JOIN vexel.trading_versions s ON s.id=p.contract_version AND s.instrument_id=p.instrument_id AND s.kind='specification'
     LEFT JOIN vexel.market_heads h ON h.instrument_id=p.instrument_id
     LEFT JOIN vexel.broker_quotes q ON q.id=(h.state->>'quoteId')::uuid AND q.policy_id=h.policy_id
     WHERE p.account_id=$1 AND p.remaining_lots<>0 ORDER BY p.instrument_id,p.position_id`, [account]);
+  const policy = await financeVersion(client,"conversion",balance.currency);
+  const {rows:[cutoff]} = await client.query<{at:Date}>("SELECT clock_timestamp() AS at");
   const marks = [];
   for (const row of rows) {
     const authority = await effectiveAuthority(client,row.instrument_id);
-    if (!authority || !row.quote || row.spec?.method !== "linear" || row.spec?.profitCurrency !== "USD"
+    if (!authority || !row.quote || row.spec?.method !== "linear" || !isCurrency(row.spec?.profitCurrency)
         || !nonzero(row.spec.contractSize) || !await entitledQuote(client,row.instrument_id,row.quote,authority)) {
       return { ...balance, valuation: null, reason: "governed_mark_unavailable" };
     }
-    marks.push({ instrument: row.instrument_id, lots: row.remaining_lots,
-      entry: row.entry, mark: row.mark, size: row.spec.contractSize });
+    const {rows:[amounts]} = await client.query(`SELECT
+      trim_scale(($1::numeric-$2::numeric)*$3::numeric*$4::numeric)::text AS pnl,
+      trim_scale(abs($3::numeric)*$1::numeric*$4::numeric)::text AS notional`,
+    [row.mark,row.entry,row.remaining_lots,row.spec.contractSize]);
+    let pnl = amounts.pnl, notional = amounts.notional, functional = amounts.notional;
+    const profit = row.spec.profitCurrency;
+    if (policy && isCurrency(policy.terms.functionalCurrency)) {
+      const markedPnl = await convert(client,policy,profit,balance.currency,pnl,cutoff.at);
+      const accountNotional = await convert(client,policy,profit,balance.currency,notional,cutoff.at);
+      const functionalNotional = await convert(client,policy,profit,policy.terms.functionalCurrency,functional,cutoff.at);
+      if (!markedPnl || !accountNotional || !functionalNotional) {
+        return { ...balance,valuation:null,reason:"accounting_rate_unavailable" };
+      }
+      pnl=markedPnl.amount;
+      notional=accountNotional.amount;
+      functional=functionalNotional.amount;
+    } else if (profit!=="USD" || balance.currency!=="USD" || policy || row.governed_fx) {
+      return { ...balance,valuation:null,reason:"accounting_rate_unavailable" };
+    }
+    marks.push({ instrument:row.instrument_id,lots:row.remaining_lots,pnl,notional,functional });
   }
   const { rows: [valuation] } = await client.query(`WITH m AS (
-    SELECT * FROM jsonb_to_recordset($1) AS m(instrument uuid,lots numeric,entry numeric,mark numeric,size numeric)
+    SELECT * FROM jsonb_to_recordset($1) AS m(instrument uuid,lots numeric,pnl numeric,notional numeric,functional numeric)
   ), totals AS (
-    SELECT coalesce(sum((mark-entry)*lots*size),0) AS pnl FROM m
+    SELECT coalesce(sum(m.pnl),0) AS pnl FROM m
   ), exposure AS (
     SELECT instrument,trim_scale(sum(lots))::text AS "netLots",trim_scale(sum(abs(lots)))::text AS "grossLots",
-      trim_scale(sum(abs(lots)*mark*size))::text AS "grossNotional" FROM m GROUP BY instrument
+      trim_scale(sum(notional))::text AS "grossNotional",trim_scale(sum(functional))::text AS "functionalNotional" FROM m GROUP BY instrument
   )
   SELECT trim_scale(pnl)::text AS "unrealizedPnl",trim_scale($2::numeric+pnl)::text AS equity,
     trim_scale($2::numeric+pnl-$3::numeric)::text AS "freeMargin",
     CASE WHEN $3::numeric>0 THEN jsonb_build_object('equity',trim_scale($2::numeric+pnl)::text,'usedMargin',$3::text) END AS "marginLevel",
     coalesce((SELECT jsonb_agg(to_jsonb(exposure) ORDER BY instrument) FROM exposure),'[]'::jsonb) AS exposure
   FROM totals`, [JSON.stringify(marks),balance.balance,balance.usedMargin]);
-  return { ...balance, valuation };
+  return { ...balance, valuation: { ...valuation, valuedAt:cutoff.at, functionalCurrency:policy?.terms.functionalCurrency ?? "USD" } };
 }
 
 @Injectable()
@@ -82,7 +103,7 @@ export class GovernedExecution implements ExecutionPolicy {
       WHERE id=$1 AND instrument_id=$2 AND kind='specification'`, [position?.contract_version ?? a.specification.id,request.instrument]);
     const s = contract?.terms;
     if (e.model !== "instant" || e.marketOrders !== true || e.exactPrice !== true || e.settlementRounding !== "half_away_from_zero"
-        || s?.method !== "linear" || s.profitCurrency !== "USD" || s.feeTreatment !== "none" || s.financingTreatment !== "none"
+        || s?.method !== "linear" || !isCurrency(s.profitCurrency) || s.feeTreatment !== "none" || s.financingTreatment !== "none"
         || ![s.contractSize,s.minLots,s.maxLots,s.lotStep,s.tickSize,r.fixedMarginPerLot,r.maxGrossLots,r.maxAccountLots].every(nonzero)
         || !Number.isInteger(s.pricePrecision) || s.pricePrecision < 0 || s.pricePrecision > 10) return undefined;
     if (![e.customerOffset,e.brokerSettlement,e.brokerPnl].every(code => typeof code === "string" && /^[a-z_]{1,100}$/.test(code as string))
@@ -93,29 +114,42 @@ export class GovernedExecution implements ExecutionPolicy {
     if (!check.valid) return "risk_rejected" as const;
     const state = await portfolio(client,request.account);
     if (!state.valuation) return "risk_rejected" as const;
+    const policy = await financeVersion(client,"conversion",state.currency);
+    if ((!policy && (state.currency!=="USD" || s.profitCurrency!=="USD"))
+      || (state.currency!=="USD" && r.marginCurrency!==state.currency)
+      || (r.marginCurrency!==undefined && r.marginCurrency!==state.currency)) return undefined;
     const { rows: [plan] } = await client.query(`SELECT
       trim_scale((CASE WHEN $1::numeric=0 THEN $2::numeric ELSE abs($1::numeric)-$2::numeric END)*CASE WHEN $1::numeric=0 THEN $3::numeric ELSE
         (SELECT (v.terms->>'fixedMarginPerLot')::numeric FROM vexel.execution_fills f
          JOIN vexel.trading_versions v ON v.id=f.risk_version_id WHERE f.position_id=$6 AND f.position_version=1)
       END)::text AS margin,
-      round(coalesce((SELECT ($4::numeric-f.price)*sign($1::numeric)*$2::numeric*$5::numeric FROM vexel.execution_fills f
-        WHERE position_id=$6 AND position_version=1),0),2)::text AS pnl,
-      ($1::numeric<>0 OR ($7::numeric >= $2::numeric*$3::numeric + (SELECT (ask-bid)*$2::numeric*$5::numeric FROM vexel.broker_quotes WHERE id=$12)
-        AND (SELECT coalesce(sum(abs(remaining_lots)),0) FROM vexel.execution_positions WHERE instrument_id=$8)+$2::numeric <= $9::numeric
-        AND (SELECT coalesce(sum(abs(remaining_lots)),0) FROM vexel.execution_positions WHERE instrument_id=$8 AND account_id=$10)+$2::numeric <= $11::numeric)) AS allowed`,
+      trim_scale(coalesce((SELECT ($4::numeric-f.price)*sign($1::numeric)*$2::numeric*$5::numeric FROM vexel.execution_fills f
+        WHERE position_id=$6 AND position_version=1),0))::text AS raw,
+      (SELECT trim_scale((bid-ask)*$2::numeric*$5::numeric)::text FROM vexel.broker_quotes WHERE id=$11) AS spread,
+      ($1::numeric<>0 OR ( (SELECT coalesce(sum(abs(remaining_lots)),0) FROM vexel.execution_positions WHERE instrument_id=$7)+$2::numeric <= $8::numeric
+        AND (SELECT coalesce(sum(abs(remaining_lots)),0) FROM vexel.execution_positions WHERE instrument_id=$7 AND account_id=$9)+$2::numeric <= $10::numeric)) AS allowed`,
     [position?.remaining_lots ?? "0",request.lots,r.fixedMarginPerLot,request.price,s.contractSize,request.positionId ?? null,
-      state.valuation.freeMargin,request.instrument,r.maxGrossLots,request.account,r.maxAccountLots,request.quote]);
+      request.instrument,r.maxGrossLots,request.account,r.maxAccountLots,request.quote]);
     if (!plan.allowed || plan.margin===null) return "risk_rejected" as const;
-    if (!(await client.query("SELECT $1::numeric+$2::numeric>=0 AS nonnegative",[state.balance,plan.pnl])).rows[0].nonnegative) {
+    const {rows:[clock]} = await client.query<{at:Date}>("SELECT clock_timestamp() AS at");
+    const fx = policy ? await settlement(client,policy,s.profitCurrency,state.currency,plan.raw,clock.at) : undefined;
+    const spread = policy ? await convert(client,policy,s.profitCurrency,state.currency,plan.spread,clock.at) : undefined;
+    if (policy && (!fx || !spread)) return "risk_rejected" as const;
+    const {rows:[money]} = await client.query(`SELECT round($1::numeric,2)::text AS legacy,
+      $2::numeric >= $3::numeric-$4::numeric AS funded`,
+    [plan.raw,state.valuation.freeMargin,plan.margin,spread?.amount ?? plan.spread]);
+    if (!position && !money.funded) return "risk_rejected" as const;
+    const pnl = fx?.account.amount ?? money.legacy;
+    if (!(await client.query("SELECT $1::numeric+$2::numeric>=0 AS nonnegative",[state.balance,pnl])).rows[0].nonnegative) {
       return "risk_rejected" as const;
     }
-    const negative = plan.pnl.startsWith("-");
-    const nonzeroPnl = /[1-9]/.test(plan.pnl);
+    const negative = pnl.startsWith("-");
+    const nonzeroPnl = !fx && /[1-9]/.test(pnl);
     const pair = (debit: string,credit: string) => negative ? { debit,credit } : { debit: credit,credit: debit };
     return {
       contractVersion: position?.contract_version ?? a.specification.id,
       entitlementVersion: a.entitlement.id, policyVersion: a.execution.id, riskVersion: a.risk.id,
-      remainingMargin: plan.margin, realizedPnl: plan.pnl,
+      remainingMargin: plan.margin, realizedPnl: fx ? "0" : pnl, fx,
       postings: nonzeroPnl ? { customer: pair("virtual_liability",e.customerOffset as string),
         broker: pair(e.brokerSettlement as string,e.brokerPnl as string) } : undefined,
     };

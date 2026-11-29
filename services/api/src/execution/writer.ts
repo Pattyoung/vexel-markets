@@ -1,6 +1,7 @@
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
+import { postFx, type FxSettlement } from "../fx";
 import { audit } from "../database";
 import { atoms } from "../market/pricing";
 import { DealingBook } from "../dealing/book";
@@ -30,6 +31,7 @@ interface ApprovedPlan {
   riskVersion?: string;
   remainingMargin: string;
   realizedPnl: string;
+  fx?: FxSettlement;
   postings?: Record<"customer" | "broker", { debit: string; credit: string }>;
 }
 
@@ -85,14 +87,15 @@ export class ExecutionWriter {
     const executionId = randomUUID();
     const { rows: [execution] } = await client.query(`
       INSERT INTO vexel.execution_fills (id,order_id,position_id,position_version,contract_version,execution_policy_version,
-        entitlement_version,quote_id,price,delta_lots,remaining_lots,remaining_margin,realized_pnl,risk_version_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+        entitlement_version,quote_id,price,delta_lots,remaining_lots,remaining_margin,realized_pnl,risk_version_id,fx_settlement_required)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
       RETURNING id AS "executionId",position_id AS "positionId",price::text AS "executedPrice",executed_at AS "executedAt"`,
     [executionId, orderId, positionId, version, plan.contractVersion, plan.policyVersion, plan.entitlementVersion,
-      request.quote, request.price, delta, remaining, plan.remainingMargin, plan.realizedPnl,plan.riskVersion ?? null]);
+      request.quote, request.price, delta, remaining, plan.remainingMargin, plan.realizedPnl,plan.riskVersion ?? null,Boolean(plan.fx)]);
     await this.dealing.record(client, { executionId, allocationNo: 1, positionId, version, accountId: request.account,
       instrumentId: request.instrument, quoteId: request.quote, contractVersion: plan.contractVersion,
       deltaLots: delta, positionLots: remaining });
+    if (plan.fx) await postFx(client,executionId,plan.fx);
     if (plan.postings) {
       for (const book of ["customer", "broker"] as const) {
         const { debit, credit } = plan.postings[book];

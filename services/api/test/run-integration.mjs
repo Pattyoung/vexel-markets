@@ -85,6 +85,9 @@ try {
           (SELECT count(*) FROM vexel.requote_offers) AS requotes,
           (SELECT count(*) FROM vexel.requote_resolutions) AS resolutions,
           (SELECT count(*) FROM vexel.execution_fills) AS fills,
+          (SELECT count(*) FROM vexel.fx_observations) AS fx_observations,
+          (SELECT count(*) FROM vexel.fx_settlements) AS fx_settlements,
+          (SELECT count(*) FROM vexel.fx_correction_journals) AS fx_corrections,
           (SELECT sum(balance)::text FROM vexel.account_balances) AS balance`);
         return JSON.stringify(row);
       } finally { await client.end(); }

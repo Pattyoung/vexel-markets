@@ -3,9 +3,10 @@ import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { ApiContext } from "./context";
 import { audit, Database, lockActor } from "./database";
+import { currencyVersion } from "./fx";
 import type { AccountDto } from "./dto";
 
-export type TradingAccount = { id: string; currency: "USD"; status: "active" | "restricted"; customer_id: string };
+export type TradingAccount = { id: string; currency: string; status: "active" | "restricted"; customer_id: string };
 
 export async function activeCustomer(client: PoolClient, userId: string): Promise<string> {
   const { rows: [customer] } = await client.query<{ id: string; status: string }>("SELECT id,status FROM vexel.customers WHERE user_id=$1 FOR SHARE", [userId]);
@@ -21,6 +22,9 @@ export class AccountsService {
     return this.db.transaction(async client => {
       await lockActor(client, actor);
       const customerId = await activeCustomer(client, actor.id);
+      if (input.currency!=="USD" && !await currencyVersion(client,input.currency)) {
+        throw new ConflictException("Account currency is unavailable");
+      }
       const id = randomUUID();
       await client.query("INSERT INTO vexel.trading_accounts (id,customer_id,currency) VALUES ($1,$2,$3)", [id, customerId, input.currency]);
       await client.query(

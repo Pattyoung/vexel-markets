@@ -4,11 +4,12 @@ import type { PoolClient } from "pg";
 import { activeCustomer, lockAccounts } from "./accounts";
 import type { ApiContext } from "./context";
 import { audit, Database, lockActor } from "./database";
+import { currencyVersion, financeVersion } from "./fx";
 import { formatAmount, parseAmount } from "./money";
 
 type Kind = "deposit" | "withdrawal" | "transfer";
-type Command = { kind: Kind; sourceId?: string; destinationId?: string; currency: "USD"; amount: string };
-type Operation = { id: string; kind: Kind; sourceId: string | null; destinationId: string | null; amount: string; currency: "USD"; correlationId: string; createdAt: Date };
+type Command = { kind: Kind; sourceId?: string; destinationId?: string; currency: string; amount: string };
+type Operation = { id: string; kind: Kind; sourceId: string | null; destinationId: string | null; amount: string; currency: string; correlationId: string; createdAt: Date };
 const properties = `id,kind,source_id AS "sourceId",destination_id AS "destinationId",amount::text,currency,correlation_id AS "correlationId",created_at AS "createdAt"`;
 const keyPattern = /^[A-Za-z0-9_-]{16,100}$/;
 const receipt = (operation: Operation) => ({ ...operation, mode: "demo", funds: "virtual", status: "posted" });
@@ -20,7 +21,7 @@ export class LedgerService {
   async post({ actor, correlation }: ApiContext, requestKey: string | undefined, command: Command) {
     if (!requestKey || !keyPattern.test(requestKey)) throw new BadRequestException("A valid Idempotency-Key is required");
     let amount: string;
-    try { amount = formatAmount(parseAmount(command.amount)); } catch { throw new BadRequestException("Amount must be a positive USD decimal"); }
+    try { amount = formatAmount(parseAmount(command.amount)); } catch { throw new BadRequestException("Amount must be a positive decimal with up to two fractional digits"); }
     const source = command.sourceId?.toLowerCase() ?? null;
     const destination = command.destinationId?.toLowerCase() ?? null;
     if (source && source === destination) throw new BadRequestException("Transfer accounts must be different");
@@ -37,6 +38,17 @@ export class LedgerService {
         const { fingerprint: _fingerprint, ...original } = previous;
         return receipt(original);
       }
+      if (command.currency!=="USD") {
+        const authority = await financeVersion(client,"currency",command.currency);
+        const version = await currencyVersion(client,command.currency);
+        if (!version || authority?.terms.virtualFunding!==true ||
+            amount.split(".")[1].replace(/0+$/,"").length>version.minorUnits) {
+          throw new BadRequestException("Virtual funding is unavailable at this currency or precision");
+        }
+        await client.query(`INSERT INTO vexel.ledger_accounts (book,currency,code) VALUES
+          ('customer',$1,'virtual_control'),('broker',$1,'virtual_settlement'),('broker',$1,'virtual_offset') ON CONFLICT DO NOTHING`,
+        [command.currency]);
+      }
       const customer = await activeCustomer(client, actor.id);
       const accountIds = [source, destination].filter((id): id is string => id !== null);
       await lockAccounts(client, customer, accountIds, command.currency);
@@ -52,12 +64,12 @@ export class LedgerService {
         INSERT INTO vexel.operations (id,kind,actor_id,source_id,destination_id,currency,amount,request_key,fingerprint,correlation_id)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ${properties}
       `, [randomUUID(), command.kind, actor.id, source, destination, command.currency, amount, requestKey, fingerprint, correlation]);
-      const customerDebit = source ? await this.liability(client, source) : await this.control(client, "customer", "virtual_control");
-      const customerCredit = destination ? await this.liability(client, destination) : await this.control(client, "customer", "virtual_control");
+      const customerDebit = source ? await this.liability(client, source) : await this.control(client, "customer", "virtual_control", command.currency);
+      const customerCredit = destination ? await this.liability(client, destination) : await this.control(client, "customer", "virtual_control", command.currency);
       await this.journal(client, operation, "customer", customerDebit, customerCredit);
       if (command.kind !== "transfer") {
-        const settlement = await this.control(client, "broker", "virtual_settlement");
-        const offset = await this.control(client, "broker", "virtual_offset");
+        const settlement = await this.control(client, "broker", "virtual_settlement", command.currency);
+        const offset = await this.control(client, "broker", "virtual_offset", command.currency);
         const [debit, credit] = command.kind === "deposit" ? [settlement, offset] : [offset, settlement];
         await this.journal(client, operation, "broker", debit, credit);
       }
@@ -71,9 +83,9 @@ export class LedgerService {
     return entry.id;
   }
 
-  private async control(client: PoolClient, book: string, code: string) {
+  private async control(client: PoolClient, book: string, code: string, currency: string) {
     const { rows: [entry] } = await client.query<{ id: string }>(
-      "SELECT id FROM vexel.ledger_accounts WHERE book=$1 AND code=$2 AND currency='USD'", [book, code],
+      "SELECT id FROM vexel.ledger_accounts WHERE book=$1 AND code=$2 AND currency=$3", [book, code, currency],
     );
     return entry.id;
   }

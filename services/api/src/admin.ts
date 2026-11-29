@@ -122,7 +122,7 @@ export class AdminService {
     }>(`
       WITH totals AS (
         SELECT a.code,sum(CASE WHEN e.side='credit' THEN e.amount ELSE -e.amount END) AS net
-        FROM vexel.ledger_entries e JOIN vexel.ledger_accounts a ON a.id=e.ledger_account_id GROUP BY a.code
+        FROM vexel.ledger_entries e JOIN vexel.ledger_accounts a ON a.id=e.ledger_account_id WHERE a.currency='USD' GROUP BY a.code
       ), balances AS (
         SELECT coalesce(sum(net) FILTER (WHERE code='virtual_liability'),0) AS liability,
                coalesce(-sum(net) FILTER (WHERE code='virtual_control'),0) AS control,
@@ -131,11 +131,11 @@ export class AdminService {
         FROM totals
       ), breaks AS (
         SELECT (SELECT count(*) FROM (
-          SELECT j.id FROM vexel.journals j LEFT JOIN vexel.ledger_entries e ON e.journal_id=j.id GROUP BY j.id
+          SELECT j.id FROM vexel.journals j LEFT JOIN vexel.ledger_entries e ON e.journal_id=j.id WHERE j.currency='USD' GROUP BY j.id
           HAVING count(e.line_no) <> 2 OR sum(CASE WHEN e.side='debit' THEN e.amount ELSE -e.amount END) <> 0
         ) violations) AS unbalanced,
         (SELECT count(*) FROM (
-          SELECT o.id FROM vexel.operations o LEFT JOIN vexel.journals j ON j.operation_id=o.id GROUP BY o.id
+          SELECT o.id FROM vexel.operations o LEFT JOIN vexel.journals j ON j.operation_id=o.id WHERE o.currency='USD' GROUP BY o.id
           HAVING count(j.id) <> CASE WHEN o.kind='transfer' THEN 1 ELSE 2 END
         ) missing) AS missing
       )

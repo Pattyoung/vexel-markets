@@ -24,7 +24,7 @@ export class RegisterDto extends ProfileDto {
 }
 
 export class AccountDto {
-  @IsIn(["USD"]) currency!: "USD";
+  @Matches(/^[A-Z]{3}$/) currency!: string;
 }
 
 export class AmountDto extends AccountDto {

@@ -6,6 +6,8 @@ import { createApp } from "../src/app";
 import { hashPassword, staffTotp } from "../src/auth";
 import { DealingBook, reconcileBook } from "../src/dealing/book";
 import { Database } from "../src/database";
+import { FxIngestion } from "../src/finance-controller";
+import { convert, financeVersion } from "../src/fx";
 import { GovernedExecution } from "../src/execution/governed";
 import { MarketStore } from "../src/market/store";
 import { migrate } from "../src/migration-runner";
@@ -354,4 +356,97 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
     .toBe("execution_policy_unavailable");
   expect((await db.pool.query("SELECT contract_version,risk_version_id FROM vexel.execution_fills WHERE id=$1",
     [committed.body.executionId])).rows[0]).toEqual({contract_version:spec,risk_version_id:risk});
+  const financePath="/admin/finance-authority";
+  const setupFinance=async (kind:string,scope:string,terms:object)=>{
+    const version=await call(financePath+"/versions",catalog,{kind,scope,terms,startsAt:startAt,endsAt:endAt});
+    expect(version.status).toBe(201);
+    const path=financePath+"/versions/"+version.body.id;
+    expect((await call(path+"/review",finance,{reason:"Explicit test fixture review"})).status).toBe(201);
+    expect((await call(path+"/activate",ops,{reason:"Explicit test fixture activation"})).status).toBe(201);
+    return version.body.id;
+  };
+  for (const [code,precision] of [["JPY",0],["EUR",2],["USD",2]] as const) {
+    await setupFinance("currency",code,{accountingPrecision:precision,currencyPrecision:precision,minorUnits:precision,rounding:"half_even",virtualFunding:true});
+  }
+  const rateTerms={permission:"accounting_fx"};
+  const primary=await setupFinance("entitlement","test-primary",{...rateTerms,provider:"test-primary"});
+  const secondary=await setupFinance("entitlement","test-secondary",{...rateTerms,provider:"test-secondary"});
+  const fc=await setupFinance("conversion","JPY",{functionalCurrency:"USD",profitCode:"dealing_pnl",clearingCode:"fx_clearing",
+    functionalCode:"functional_pnl",roundingCode:"fx_rounding",sideMethod:"liquidation",
+    providers:["test-primary","test-secondary"],maxAgeMs:30000,weekend:"fresh_only",via:"USD"});
+  const fx=app.get(FxIngestion);
+  const now=Date.now();
+  const jpyObservation={provider:"test-secondary",sourceId:"usd-jpy",base:"USD",quote:"JPY",bid:"150",ask:"151",
+    observedAt:new Date(now-10),effectiveAt:new Date(now-10),quality:"verified" as const};
+  await db.transaction(async client=>{
+    await fx.observe(client,primary,{provider:"test-primary",sourceId:"stale-eur",base:"EUR",quote:"USD",bid:"2",ask:"3",
+      observedAt:new Date(now-40000),effectiveAt:new Date(now-40000),quality:"verified"});
+    await fx.observe(client,secondary,{...jpyObservation,sourceId:"eur-usd",base:"EUR",quote:"USD",bid:"1.1",ask:"1.2"});
+    const jpyId=await fx.observe(client,secondary,jpyObservation);
+    expect(await fx.observe(client,secondary,jpyObservation)).toBe(jpyId);
+  });
+  await db.transaction(async client=>{
+    const policy=await financeVersion(client,"conversion","JPY");
+    const {rows:[cutoff]}=await client.query("SELECT clock_timestamp() AS now");
+    expect(await convert(client,policy,"EUR","JPY","-0.3",cutoff.now)).toMatchObject({amount:"-54",
+      factors:[{provider:"test-secondary",side:"ask",inverse:false},{side:"ask",inverse:false}]});
+    expect(await convert(client,policy,"JPY","USD","151",cutoff.now)).toMatchObject({amount:"1.00",
+      factors:[{side:"ask",inverse:true}]});
+    expect(await convert(client,policy,"GBP","JPY","1",cutoff.now)).toBeUndefined();
+    expect(await convert(client,{...policy,terms:{...policy.terms,weekend:"closed"}},
+      "EUR","JPY","1",new Date("2026-11-29T12:00:00Z"))).toBeUndefined();
+  });
+  const fxAccount=await call("/accounts",token,{currency:"JPY"});
+  expect(fxAccount.status).toBe(201);
+  const fxPath=`/accounts/${fxAccount.body.id}`;
+  expect((await call(fxPath+"/deposits",token,{currency:"JPY",amount:"1.5"},randomUUID())).status).toBe(400);
+  expect((await call(fxPath+"/deposits",token,{currency:"JPY",amount:"50000"},randomUUID())).status).toBe(201);
+  const euro=await propose("specification",{...feed,method:"linear",profitCurrency:"EUR",contractSize:"100",
+    minLots:"0.01",maxLots:"1",lotStep:"0.01",tickSize:"0.01",pricePrecision:2,feeTreatment:"none",financingTreatment:"none"});
+  const rights=await propose("entitlement",{...feed,permission:"demo_execution",redistribution:true,maxAgeMs:6000});
+  const japanRisk=await propose("risk",{fixedMarginPerLot:"1000",maxAccountLots:"1",maxGrossLots:"20",marginCurrency:"JPY"});
+  expect((await transition(successor,"retire",ops)).status).toBe(201);
+  expect((await transition(risk,"retire",ops)).status).toBe(201);
+  for (const version of [euro,rights,japanRisk]) {
+    expect((await transition(version,"review",finance)).status).toBe(201);
+    expect((await transition(version,"activate",ops)).status).toBe(201);
+  }
+  await ingest(10);
+  const fxQuote=(await market.snapshot()).find(row=>row.instrumentId===id)?.quote;
+  const fxOpen=await call(fxPath+"/orders",token,{...open,quoteId:fxQuote.id,requestedPrice:"100.16"},randomUUID());
+  expect(fxOpen.body).toMatchObject({status:"filled",contractVersion:euro});
+  expect((await call(fxPath+"/valuation",token)).body).toMatchObject({currency:"JPY",balance:"50000",
+    valuation:{unrealizedPnl:"-54",equity:"49946"}});
+  const settlementKey=randomUUID();
+  const closeFx={...open,quoteId:fxQuote.id,positionId:fxOpen.body.positionId,side:"sell",requestedPrice:"100.13"};
+  const [fxClose,fxRetry]=await Promise.all([call(fxPath+"/orders",token,closeFx,settlementKey),
+    call(fxPath+"/orders",token,closeFx,settlementKey)]);
+  expect(fxClose.body).toMatchObject({status:"filled"});
+  expect(fxClose.body).toEqual(fxRetry.body);
+  const {rows:[settledFx]}=await db.pool.query(`SELECT policy_id,original_profit::text,account_profit::text,functional_profit::text
+    FROM vexel.fx_settlements WHERE execution_id=$1`,[fxClose.body.executionId]);
+  expect(settledFx).toEqual({policy_id:fc,original_profit:"-0.30",account_profit:"-54",functional_profit:"-0.36"});
+  expect((await call(fxPath+"/valuation",token)).body).toMatchObject({balance:"49946",realizedPnl:"-54",usedMargin:"0"});
+  const freshAt=new Date();
+  await db.transaction(client=>fx.observe(client,secondary,{...jpyObservation,sourceId:"updated-usd-jpy",ask:"155",
+    observedAt:freshAt,effectiveAt:freshAt}));
+  const {rows:[correctionClock]}=await db.pool.query("SELECT date_trunc('milliseconds',clock_timestamp())+interval '1 millisecond' AS at");
+  const correction=await setupFinance("correction",fxClose.body.executionId,{policyId:fc,cutoff:correctionClock.at.toISOString()});
+  await expect(db.transaction(client=>client.query(`INSERT INTO vexel.fx_corrections
+    (id,execution_id,account_profit,original_profit,functional_profit,evidence)
+    VALUES ($1,$2,-56,-0.3,-0.36,'{}')`,[correction,fxClose.body.executionId]))).rejects.toMatchObject({code:"23514"});
+  const correctionPath=`${financePath}/versions/${correction}/post-correction`;
+  expect((await call(correctionPath,ops,{})).body).toMatchObject({status:"posted"});
+  expect((await call(correctionPath,ops,{})).body).toMatchObject({status:"posted"});
+  const {rows:[restated]}=await db.pool.query(`SELECT c.account_profit::text AS replacement,s.account_profit::text AS original,
+    (SELECT count(*)::int FROM vexel.fx_correction_journals j WHERE j.correction_id=c.id) AS postings
+    FROM vexel.fx_corrections c JOIN vexel.fx_settlements s USING(execution_id) WHERE c.id=$1`,[correction]);
+  expect(restated).toEqual({replacement:"-56",original:"-54",postings:6});
+  expect((await call(fxPath+"/valuation",token)).body).toMatchObject({balance:"49944",realizedPnl:"-56"});
+  const concurrent=await Promise.all(Array.from({length:16},()=>db.transaction(async client=>{
+    const policy=await financeVersion(client,"conversion","JPY");
+    return (await convert(client,policy,"EUR","JPY","-0.30",correctionClock.at))?.amount;
+  })));
+  expect(concurrent).toEqual(Array(16).fill("-56"));
+  expect((await call(financePath+"/reconciliation",finance)).body).toMatchObject({reconciled:true,exceptions:[]});
 });

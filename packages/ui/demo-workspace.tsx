@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { QRCodeSVG } from "qrcode.react";
 import { Button } from "./button";
 import { DataTable, Panel, State } from "./primitives";
 
@@ -132,6 +133,7 @@ export function CustomerWorkspace({ page, terminal = false }: { page: string; te
   const list = rowsFrom(accounts.data.value ?? {}, "accounts");
   const [selected, select] = useState("");
   const id = selected || String(list[0]?.id ?? "");
+  const currency = String(list.find(account=>account.id===id)?.currency ?? "USD");
   const risk = useData(id ? `accounts/${id}/risk` : "");
   const valuations = useData(id && terminal ? `accounts/${id}/valuation` : "");
   const offers = useData(id && terminal ? `accounts/${id}/requotes` : "");
@@ -179,12 +181,14 @@ export function CustomerWorkspace({ page, terminal = false }: { page: string; te
       }}</Readout></Panel>}
       {id && <Panel title="Order decisions"><Readout data={orders.data}>{value => <Records label="Order history" rows={rowsFrom(value, "decisions")} fields={["type", "side", "lots", "requestedPrice", "status", "reason"]} />}</Readout></Panel>}
     </> : id && <>
+      {(page === "/deposits" || page === "/withdrawals") && <NativeFunding key={id+page} account={id}
+        deposit={page === "/deposits"} post={post} refresh={() => { cash.reload(); risk.reload(); }} />}
       {(page === "/deposits" || page === "/withdrawals" || page === "/transfers") && <Panel title="Virtual funds only">
         <ActionForm key={id + page} label={page === "/transfers" ? "Post demo transfer" : "Post virtual transaction"} fields={[
           ...(page === "/transfers" ? [{ name: "destinationId", label: "Destination demo account ID" }] : []),
-          { name: "amount", label: "Amount in virtual USD", pattern: "[0-9]+([.][0-9]{1,2})?" },
+          { name: "amount", label: `Amount in virtual ${currency}`, pattern: "[0-9]+([.][0-9]{1,12})?" },
         ]} run={async values => {
-          const payload = { ...values, currency: "USD", ...(page === "/transfers" ? { sourceId: id } : {}) };
+          const payload = { ...values, currency, ...(page === "/transfers" ? { sourceId: id } : {}) };
           const result = await post(page === "/transfers" ? "transfers" : `accounts/${id}${page}`, payload);
           cash.reload(); risk.reload();
           return `Virtual transaction ${show(result.status)} · ${show(result.id)}`;
@@ -196,6 +200,55 @@ export function CustomerWorkspace({ page, terminal = false }: { page: string; te
 }
 
 type Post = (path: string, payload: Row) => Promise<Row>;
+
+function NativeFunding({account,deposit,post,refresh}:{account:string;deposit:boolean;post:Post;refresh:()=>void}) {
+  const root=`accounts/${account}/crypto/`;
+  const assets=useData(root+"assets");
+  const history=useData(root+(deposit ? "deposits" : "withdrawals"));
+  const [selected,setSelected]=useState("");
+  const [instructions,setInstructions]=useState<Row>();
+  const [notice,setNotice]=useState("");
+  const options=rowsFrom(assets.data.value ?? {},"assets");
+  const chosen=options.find(asset=>asset.id===selected) ?? options[0];
+  if (!chosen) return null;
+  const assetId=String(chosen.id);
+  const update=()=>{history.reload();refresh();};
+  return <Panel title={deposit ? "Native crypto deposit · LOCAL TEST" : "Native crypto withdrawal · LOCAL TEST"}>
+    <label className="field">Asset and network<select value={assetId} onChange={event=>{
+      setSelected(event.target.value);setInstructions(undefined);setNotice("");
+    }}>{options.map(asset=><option key={String(asset.id)} value={String(asset.id)}>{show(asset.symbol)} · {show(asset.network)}</option>)}</select></label>
+    <p className="fine">Use only the selected local test network. Quantities are shown in atomic units ({show(chosen.decimals)} decimal places).</p>
+    {notice && <State title={notice} />}
+    {deposit ? <>
+      <Button onClick={()=>void request(root+"address",{assetId}).then(setInstructions,error=>setNotice(error.message))}>Get deposit address</Button>
+      {instructions && <div className="stack"><p>Deposit address <code>{show(instructions.address)}</code></p>
+        <QRCodeSVG value={String(instructions.address)} title="Local test deposit address" size={144} marginSize={4} />
+        <p>Minimum {show(chosen.minimum)} atomic units · {show(instructions.confirmations)} confirmations required</p></div>}
+      <ActionForm label="Check transaction" fields={[{name:"hash",label:"On-chain transaction hash",pattern:"0x[0-9a-f]{64}"}]}
+        run={async ({hash})=>{await request(root+"detect",{assetId,hash});history.reload();return "Node verification refreshed.";}} />
+    </> : <>
+      <p className="fine">Every request requires manual approval before signing. The network fee estimate appears when processing begins.</p>
+      <ActionForm label="Request withdrawal" fields={[{name:"destination",label:"Destination address",pattern:"0x[0-9a-fA-F]{40}"},
+        {name:"units",label:"Amount in atomic units",pattern:"[1-9][0-9]{0,77}"}]}
+        run={async values=>{const result=await post(root+"withdrawals",{...values,assetId});update();return `Awaiting manual approval · ${show(result.id)}`;}} />
+    </>}
+    <Readout data={history.data}>{value=>{
+      const entries=rowsFrom(value,deposit ? "deposits" : "withdrawals");
+      return <>
+        <Records label={deposit ? "On-chain deposit history" : "On-chain withdrawal history"} rows={entries}
+          fields={deposit ? ["network","units","hash","confirmations","status"] : ["network","units","reservedAmount","maximumNetworkFeeUnits","hash","status"]} />
+        {entries.filter(row=>typeof row.explorerUrl==="string").map(row=>
+          <p className="fine" key={String(row.id)}><a href={String(row.explorerUrl)} target="_blank" rel="noreferrer">View {show(row.hash)} on explorer</a></p>)}
+        {entries.filter(row=>deposit ? ["detected","confirming"].includes(String(row.status)) : row.status==="broadcast").map(row=>
+          <Button variant="outline" key={String(row.id)} onClick={()=>{
+            const action=deposit ? `deposits/${row.id}/credit` : `withdrawals/${row.id}/settle`;
+            void request(root+action,{}).then(()=>setNotice("Verified accounting settlement posted."),error=>setNotice(error.message)).finally(update);
+          }}>{deposit ? "Check deposit finality" : "Check withdrawal finality"} · {show(row.id)}</Button>)}
+      </>;
+    }}</Readout>
+  </Panel>;
+}
+
 function MarketOrders({ instruments, account, post, refresh }: { instruments: Row[]; account: string; post: Post; refresh: () => void }) {
   return <>
     <Records label="Replay instruments" rows={instruments.map(row => ({ ...row, ...(row.quote as Row ?? {}) }))} fields={["symbol", "status", "bid", "ask", "executionEligible", "validUntil"]} />
@@ -243,6 +296,7 @@ export function AdminWorkspace({ page }: { page: string }) {
   const view = Object.hasOwn(adminViews, page) ? adminViews[page] : adminViews["/"];
   const path = authority && filter ? `admin/trading-authority/instruments/${encodeURIComponent(filter)}` : positions && filter ? `admin/dealing/instruments/${encodeURIComponent(filter)}/${page === "/positions" ? "positions" : "history"}` : view.path;
   const { data, reload } = useData(path);
+  const treasury = useData(page === "/deposits-and-withdrawals" ? "admin/crypto/withdrawals" : "");
   if (data.status === 401) return <DemoSignIn staff done={reload} />;
   const keyList = authority && filter ? ["versions"] : positions && filter ? ["rows"] : view.keys;
   return <div className="stack">
@@ -250,6 +304,21 @@ export function AdminWorkspace({ page }: { page: string }) {
       void request("auth/logout", {}).then(reload, error => setSessionError(error.message));
     }}>Sign out</Button></div>
     {sessionError && <State title={sessionError} error />}
+    {page === "/deposits-and-withdrawals" && <Panel title="Native withdrawals · LOCAL TEST">
+      <Readout data={treasury.data}>{value=><Records label="Native withdrawal queue" rows={rowsFrom(value,"withdrawals")}
+        fields={["id","network","destination","atomic_units","reserved_amount","currency","status"]} />}</Readout>
+      <ActionForm label="Record manual withdrawal decision" fields={[
+        {name:"id",label:"Withdrawal ID"},{name:"decision",label:"Approve or reject",pattern:"approved|rejected"},
+      ]} run={async ({id,decision})=>{
+        const result=await request(`admin/crypto/withdrawals/${encodeURIComponent(id)}/decision`,{decision});
+        treasury.reload();return `Withdrawal ${show(result.status)}`;
+      }} />
+      <ActionForm label="Process approved withdrawal" fields={[{name:"id",label:"Approved withdrawal ID"}]}
+        run={async ({id})=>{
+          const result=await request(`admin/crypto/withdrawals/${encodeURIComponent(id)}/process`,{});
+          treasury.reload();return `Broadcast accepted · ${show(result.hash)}`;
+        }} />
+    </Panel>}
     {(positions || authority) && <Panel title="Instrument lookup"><ActionForm label="Load instrument records" fields={[{ name: "instrument", label: "Instrument ID" }]} run={async values => {
       setFilter(values.instrument.trim()); return "Instrument filter applied.";
     }} /></Panel>}

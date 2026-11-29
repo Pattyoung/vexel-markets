@@ -9,7 +9,7 @@ import { realizeResiduals } from "./rounding";
 import { accountConversionPolicy, financeVersion, isCurrency, postFxLegs, settlement } from "./fx";
 
 class Proposal {
-  @IsIn(["currency","conversion","entitlement","correction","chart","commission","financing","residual","accounting_assignment","payment_entitlement","rollover_runner","charge_correction","cash_refund"]) kind!: string;
+  @IsIn(["currency","conversion","entitlement","correction","chart","commission","financing","residual","accounting_assignment","payment_entitlement","rollover_runner","charge_correction","cash_refund","crypto_network","crypto_asset","crypto_wallet","crypto_valuation"]) kind!: string;
   @IsString() @Length(1,120) scope!: string;
   @IsObject() terms!: Record<string,unknown>;
   @IsISO8601({strict:true}) startsAt!: string;
@@ -71,6 +71,13 @@ export class FinanceController {
   @Roles("catalog")
   @Post("versions")
   propose(@Context() ctx: ApiContext,@Body() input: Proposal) {
+    if (input.kind==="crypto_wallet" && (
+      Object.keys(input.terms).some(key=>!["xpub","payoutAddress","hotLimitUnits","maxFeeUnits","feeTreatment"].includes(key)) ||
+      typeof input.terms.xpub!=="string" || !/^xpub[1-9A-HJ-NP-Za-km-z]{107}$/.test(input.terms.xpub) ||
+      (input.terms.payoutAddress!==undefined && !/^0x[0-9a-f]{40}$/i.test(String(input.terms.payoutAddress))) ||
+      ["hotLimitUnits","maxFeeUnits"].some(key=>input.terms[key]!==undefined && !/^[1-9][0-9]{0,77}$/.test(String(input.terms[key]))) ||
+      (input.terms.feeTreatment!==undefined && input.terms.feeTreatment!=="broker_pays")
+    )) throw new BadRequestException("Wallet proposal must contain a public derivation branch and supported public policy fields");
     if ((input.kind==="accounting_assignment" && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(input.scope))
         || (input.kind==="currency" && !isCurrency(input.scope))
         || (input.kind==="conversion" && !isCurrency(input.scope) && !/^[a-z][a-z0-9_-]{1,79}:[A-Z]{3}$/.test(input.scope)) ||

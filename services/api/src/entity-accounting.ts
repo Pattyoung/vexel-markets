@@ -30,29 +30,34 @@ export class PaymentEvidenceService {
 
   async ingest(adapter: PaymentEvidenceAdapter, transaction: string) {
     const proof=await adapter.verify(transaction);
-    if (!proof || proof.transaction!==transaction || !isCurrency(proof.currency)
-      || !/^(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,12})?$/.test(proof.amount) || !/[1-9]/.test(proof.amount)
-      || !transaction || transaction.length>220 || Boolean(proof.network)!==Boolean(proof.blockchainTransaction)) {
+    if (!proof || proof.transaction!==transaction) throw new BadRequestException("Payment has no verified source evidence");
+    return this.db.transaction(client=>this.record(client,adapter.provider,proof));
+  }
+
+  // Internal callers verify the evidence before writing it under their transaction.
+  async record(client:PoolClient,provider:string,proof:VerifiedPayment) {
+    const transaction=proof.transaction;
+    if (!isCurrency(proof.currency) || !/^(?:0|[1-9]\d{0,15})(?:\.\d{1,12})?$/.test(proof.amount)
+      || !/[1-9]/.test(proof.amount) || !transaction || transaction.length>220
+      || Boolean(proof.network)!==Boolean(proof.blockchainTransaction)) {
       throw new BadRequestException("Payment has no verified currency, value or source evidence");
     }
-    return this.db.transaction(async client=>{
-      const permission=await financeVersion(client,"payment_entitlement",adapter.provider);
-      if (!permission || permission.terms.provider!==adapter.provider || permission.terms.environment!=="demo") {
-        throw new ConflictException("Payment adapter is unavailable");
-      }
-      const data=[permission.id,adapter.provider,transaction,proof.network ?? null,proof.blockchainTransaction ?? null,
-        proof.account,proof.direction,proof.currency,proof.amount,proof.evidence];
-      const {rows:[created]}=await client.query(`INSERT INTO vexel.payment_evidence
-        (id,entitlement_id,provider,provider_transaction,network,blockchain_transaction,account_id,direction,currency,amount,evidence)
-        VALUES ($11,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-        ON CONFLICT (provider,provider_transaction) DO NOTHING RETURNING id`,[...data,randomUUID()]);
-      if (created) return created.id as string;
-      const {rows:[existing]}=await client.query(`SELECT id FROM vexel.payment_evidence WHERE entitlement_id=$1 AND provider=$2 AND provider_transaction=$3
-        AND network IS NOT DISTINCT FROM $4 AND blockchain_transaction IS NOT DISTINCT FROM $5
-        AND account_id=$6 AND direction=$7 AND currency=$8 AND amount=$9 AND evidence=$10`,data);
-      if (!existing) throw new ConflictException("Payment reference conflicts with verified evidence");
-      return existing.id as string;
-    });
+    const permission=await financeVersion(client,"payment_entitlement",provider);
+    if (!permission || permission.terms.provider!==provider || permission.terms.environment!=="demo") {
+      throw new ConflictException("Payment adapter is unavailable");
+    }
+    const data=[permission.id,provider,transaction,proof.network ?? null,proof.blockchainTransaction ?? null,
+      proof.account,proof.direction,proof.currency,proof.amount,proof.evidence];
+    const {rows:[created]}=await client.query(`INSERT INTO vexel.payment_evidence
+      (id,entitlement_id,provider,provider_transaction,network,blockchain_transaction,account_id,direction,currency,amount,evidence)
+      VALUES ($11,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+      ON CONFLICT (provider,provider_transaction) DO NOTHING RETURNING id`,[...data,randomUUID()]);
+    if (created) return created.id as string;
+    const {rows:[existing]}=await client.query(`SELECT id FROM vexel.payment_evidence WHERE entitlement_id=$1 AND provider=$2 AND provider_transaction=$3
+      AND network IS NOT DISTINCT FROM $4 AND blockchain_transaction IS NOT DISTINCT FROM $5
+      AND account_id=$6 AND direction=$7 AND currency=$8 AND amount=$9 AND evidence=$10`,data);
+    if (!existing) throw new ConflictException("Payment reference conflicts with verified evidence");
+    return existing.id as string;
   }
 }
 
@@ -217,9 +222,9 @@ export class EntityAccountingController {
       if (approval?.id!==id || typeof paymentId!=="string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(paymentId)) {
         throw new ConflictException("Refund approval or verified reference is unavailable");
       }
-      const {rows:[funds]}=await client.query(`SELECT balance>=$2::numeric AND NOT EXISTS (
+      const {rows:[funds]}=await client.query(`SELECT b.balance-coalesce(r.reserved,0)>=$2::numeric AND NOT EXISTS (
         SELECT 1 FROM vexel.execution_positions WHERE account_id=$1 AND remaining_lots<>0
-      ) AS available FROM vexel.effective_account_balances WHERE account_id=$1`,[source.account,source.amount]);
+      ) AS available FROM vexel.effective_account_balances b LEFT JOIN vexel.crypto_reserved_balances r USING(account_id) WHERE b.account_id=$1`,[source.account,source.amount]);
       if (!funds?.available) throw new ConflictException("Account cannot fund the refund");
       const evidence=await client.query(`INSERT INTO vexel.cash_refunds (id,deposit_id,evidence_id,account_id,currency,amount)
         SELECT $1,$2,p.id,p.account_id,p.currency,p.amount FROM vexel.payment_evidence p

@@ -4,6 +4,15 @@ function allowed(mode: Mode, method: string, path: string) {
   if (method === "POST" && path === "auth/login") return true;
   if (method === "POST" && path === "auth/logout") return mode !== "public";
   if (mode === "public") return method === "POST" && path === "onboarding/registrations";
+  if (mode === "customer" && /^accounts\/[\da-f-]+\/crypto\//.test(path)) {
+    const action=path.split("/").slice(3).join("/");
+    return method === "GET" ? /^(assets|deposits|withdrawals)$/.test(action)
+      : method === "POST" && /^(address|detect|withdrawals|deposits\/[\da-f-]+\/credit|withdrawals\/[\da-f-]+\/settle)$/.test(action);
+  }
+  if (mode === "staff" && path.startsWith("admin/crypto/")) {
+    return method === "GET" ? /^admin\/crypto\/(withdrawals|inventory)$/.test(path)
+      : method === "POST" && /^admin\/crypto\/withdrawals\/[\da-f-]+\/(decision|process)$/.test(path);
+  }
   if (mode === "customer") return method === "GET"
     ? /^(me|accounts|market\/snapshot|accounts\/[\da-f-]+(?:\/(?:risk|valuation|requotes|transactions|orders|order-requests\/[\w-]+))?)$/.test(path)
     : /^(accounts|accounts\/[\da-f-]+\/(?:deposits|withdrawals|orders|requotes\/[\da-f-]+\/(?:accept|reject))|transfers)$/.test(path);

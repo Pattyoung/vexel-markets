@@ -13,3 +13,5 @@ allowBuilds:
   '@embedded-postgres/darwin-arm64': false
   '@embedded-postgres/darwin-x64': false
   '@embedded-postgres/windows-x64': false
+  bufferutil: false
+  utf-8-validate: false

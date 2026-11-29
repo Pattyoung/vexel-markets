@@ -60,7 +60,12 @@ export class LedgerService {
         const positions = await client.query("SELECT 1 FROM vexel.execution_positions WHERE account_id=$1 AND remaining_lots<>0 LIMIT 1", [source]);
         if (positions.rowCount) throw new ConflictException("Cash out is unavailable with open positions");
         const { rows: [funds] } = await client.query<{ sufficient: boolean }>(
-          "SELECT balance >= $2::numeric AS sufficient FROM vexel.effective_account_balances WHERE account_id=$1", [source, amount],
+          `SELECT b.balance-coalesce(r.reserved,0)+coalesce((
+            SELECT w.reserved_amount FROM vexel.crypto_withdrawal_settlements s
+            JOIN vexel.crypto_withdrawals w ON w.id=s.withdrawal_id WHERE s.payment_id=$3 AND w.account_id=$1
+              AND NOT EXISTS (SELECT 1 FROM vexel.payment_consumptions c WHERE c.payment_id=s.payment_id)
+          ),0) >= $2::numeric AS sufficient FROM vexel.effective_account_balances b
+          LEFT JOIN vexel.crypto_reserved_balances r USING(account_id) WHERE b.account_id=$1`, [source, amount, command.paymentId ?? null],
         );
         if (!funds?.sufficient) throw new ConflictException("Insufficient virtual funds");
       }

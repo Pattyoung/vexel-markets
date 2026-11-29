@@ -3,12 +3,17 @@
   "private": true,
   "exports": {
     ".": "./index.ts",
-    "./styles.css": "./styles.css", "./preview-form": "./preview-form.tsx", "./screen-content": "./screen-content.tsx", "./demo-proxy": "./demo-proxy.ts", "./demo-workspace": "./demo-workspace.tsx"
+    "./styles.css": "./styles.css",
+    "./preview-form": "./preview-form.tsx",
+    "./screen-content": "./screen-content.tsx",
+    "./demo-proxy": "./demo-proxy.ts",
+    "./demo-workspace": "./demo-workspace.tsx"
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.2.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "qrcode.react": "4.2.0",
     "tailwind-merge": "^3.3.1"
   },
   "peerDependencies": {

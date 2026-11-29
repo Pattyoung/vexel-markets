@@ -95,6 +95,9 @@ try {
           (SELECT count(*) FROM vexel.payment_consumptions) AS payment_consumptions,
           (SELECT count(*) FROM vexel.cash_refunds) AS cash_refunds,
           (SELECT count(*) FROM vexel.charge_corrections) AS charge_corrections,
+          (SELECT count(*) FROM vexel.crypto_deposit_credits) AS crypto_credits,
+          (SELECT count(*) FROM vexel.crypto_withdrawal_settlements) AS crypto_settlements,
+          (SELECT count(*) FROM vexel.crypto_withdrawal_decisions) AS crypto_decisions,
           (SELECT sum(balance)::text FROM vexel.account_balances) AS balance`);
         return JSON.stringify(row);
       } finally { await client.end(); }

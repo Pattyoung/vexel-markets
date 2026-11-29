@@ -29,3 +29,5 @@ The confirmed direction is recorded in the [production brokerage roadmap](PRODUC
 | T07 | Workspace/build tooling, dependency versions, contract generation and native test runner | Engineering | Application scaffolding |
 | T08 | Catalogue and policy schemas, version precedence, activation gates, quote-entitlement model, contract and ledger traceability | Engineering, Dealing and Finance | P1 architecture review |
 | T09 | Runtime capability gates, provider and staff isolation, demo exclusion from production builds, infrastructure as code, release, monitoring and RPO/RTO verification | Operations, Security and Engineering | Production-shaped staging |
+
+Live integration fixtures in the isolated trade suite supply their own authority, contract, fixed margin, fees, execution terms and account funding evidence. The suite gives no commercial approval. Release still requires approved charts and FX/financing policies, live identity verification, independently verified data rights, collateral and custody evidence, and production restore and monitoring sign-off.

@@ -1,0 +1,98 @@
+import { randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
+
+/** Source-driven reconstruction. Run within a repeatable-read transaction for a stable cutoff. */
+export async function reconcileLiveAccount(client:PoolClient,account:string) {
+  const {rows}=await client.query(`WITH source AS (
+    SELECT f.*,o.request,o.instrument_id,q.bid,q.ask,(s.terms->>'contractSize')::numeric AS contract_size,
+      (s.terms->>'commissionPerLot')::numeric AS per_lot,(r.terms->>'marginPerLot')::numeric AS per_margin,c.precision,
+      (o.request->>'lots')::numeric*CASE WHEN o.request->>'side'='buy' THEN 1 ELSE -1 END AS source_delta,
+      CASE WHEN o.request->>'side'='buy' THEN q.ask ELSE q.bid END AS source_price
+    FROM vexel_live.orders o JOIN vexel_live.fills f ON f.order_id=o.id JOIN vexel_live.quotes q ON q.id=o.quote_id
+    JOIN vexel_live.trading_versions s ON s.id=f.specification_id
+    JOIN vexel_live.trading_versions r ON r.id=f.risk_policy_id
+    JOIN vexel_live.account_books b ON b.account_id=o.account_id JOIN vexel_live.charts c ON c.id=b.chart_id
+    WHERE o.account_id=$1
+  ), reconstructed AS (
+    SELECT *,sum(source_delta) OVER history AS quantity,first_value(source_price) OVER history AS open_price,
+      first_value(source_delta) OVER history AS open_delta,row_number() OVER history AS expected_version
+    FROM source WINDOW history AS (PARTITION BY position_id ORDER BY version ROWS UNBOUNDED PRECEDING)
+  ), expected AS (
+    SELECT *,CASE WHEN expected_version=1 THEN 0 ELSE
+      round((source_price-open_price)*abs(source_delta)*sign(open_delta)*contract_size,precision) END AS expected_pnl,
+      round(abs(source_delta)*per_lot,precision) AS expected_fee,round(abs(quantity)*per_margin,precision) AS expected_margin
+    FROM reconstructed
+  ), expected_postings AS (
+    SELECT e.id AS event_id,j.kind,j.book,j.debit,j.credit,j.amount
+    FROM expected e CROSS JOIN LATERAL (VALUES
+      ('pnl','customer',CASE WHEN expected_pnl>0 THEN 'cash_control' ELSE 'customer_liability' END,
+        CASE WHEN expected_pnl>0 THEN 'customer_liability' ELSE 'cash_control' END,abs(expected_pnl)),
+      ('pnl','broker',CASE WHEN expected_pnl>0 THEN 'dealing' ELSE 'broker_control' END,
+        CASE WHEN expected_pnl>0 THEN 'broker_control' ELSE 'dealing' END,abs(expected_pnl)),
+      ('commission','customer','customer_liability','cash_control',expected_fee),
+      ('commission','broker','broker_control','commission',expected_fee)
+    ) j(kind,book,debit,credit,amount) WHERE j.amount>0
+    UNION ALL SELECT id,'test_seed','customer','cash_control','customer_liability',amount FROM vexel_live.test_opening_evidence WHERE account_id=$1
+  ), actual_postings AS (
+    SELECT event_id,kind,book,debit,credit,amount FROM vexel_live.journals WHERE account_id=$1
+  ), posting_differences AS (
+    (SELECT * FROM expected_postings EXCEPT ALL SELECT * FROM actual_postings)
+    UNION ALL (SELECT * FROM actual_postings EXCEPT ALL SELECT * FROM expected_postings)
+  ), current_positions AS (
+    SELECT DISTINCT ON (position_id) * FROM expected ORDER BY position_id,version DESC
+  ), open_marks AS (
+    SELECT p.position_id,p.open_price,p.quantity,q.id AS quote_id,
+      CASE WHEN t.id IS NOT NULL AND q.valid_until>clock_timestamp() AND q.spread_version_id=p.specification_id
+        THEN round(((CASE WHEN p.quantity>0 THEN q.bid ELSE q.ask END)-p.open_price)*p.quantity*p.contract_size,p.precision)
+      END AS pnl
+    FROM current_positions p LEFT JOIN LATERAL (
+      SELECT * FROM vexel_live.quotes WHERE instrument_id=p.instrument_id ORDER BY sequence DESC LIMIT 1
+    ) q ON true
+    LEFT JOIN vexel_live.effective_trading_versions t ON t.id=q.entitlement_id AND t.kind='test_entitlement' AND q.origin='test_fixture'
+    WHERE p.quantity<>0
+  ), exceptions AS (
+    SELECT 'fill_mismatch' AS kind,id AS source_id FROM expected
+      WHERE (price,delta,remaining,margin,pnl,commission,version)
+        IS DISTINCT FROM (source_price,source_delta,quantity,expected_margin,expected_pnl,expected_fee,expected_version::integer)
+        OR (version>1 AND (sign(open_delta)=sign(source_delta) OR quantity*open_delta<0 OR request->>'positionId' IS DISTINCT FROM position_id::text))
+        OR price IS DISTINCT FROM (request->>'price')::numeric
+    UNION ALL SELECT 'allocation_mismatch',e.id FROM expected e LEFT JOIN vexel_live.allocations a ON a.fill_id=e.id
+      WHERE a.customer_lots IS DISTINCT FROM e.source_delta OR a.broker_lots IS DISTINCT FROM -e.source_delta
+    UNION ALL SELECT 'missing_fill',o.id FROM vexel_live.orders o LEFT JOIN vexel_live.fills f ON f.order_id=o.id
+      WHERE o.account_id=$1 AND o.decision='filled' AND f.id IS NULL
+    UNION ALL SELECT 'posting_mismatch',event_id FROM posting_differences
+    UNION ALL SELECT 'valuation_unavailable',position_id FROM open_marks WHERE pnl IS NULL
+  )
+  SELECT trim_scale(coalesce((SELECT sum(amount) FROM vexel_live.test_opening_evidence WHERE account_id=$1),0)
+    +coalesce((SELECT sum(expected_pnl-expected_fee) FROM expected),0))::text AS "expectedBalance",
+    trim_scale((SELECT balance FROM vexel_live.balances WHERE account_id=$1))::text AS "actualBalance",
+    trim_scale(coalesce((SELECT sum(expected_pnl) FROM expected),0))::text AS "realizedPnl",
+    trim_scale(coalesce((SELECT sum(expected_fee) FROM expected),0))::text AS commission,
+    trim_scale(coalesce((SELECT sum(expected_margin) FROM current_positions),0))::text AS "usedMargin",
+    CASE WHEN NOT EXISTS(SELECT 1 FROM open_marks WHERE pnl IS NULL)
+      THEN trim_scale(coalesce((SELECT sum(pnl) FROM open_marks),0))::text END AS "unrealizedPnl",
+    coalesce((SELECT jsonb_agg(jsonb_build_object('positionId',position_id,'quantity',trim_scale(quantity)::text,
+      'openPrice',trim_scale(open_price)::text,'quoteId',quote_id,'pnl',trim_scale(pnl)::text) ORDER BY position_id) FROM open_marks),'[]') AS positions,
+    coalesce((SELECT jsonb_agg(to_jsonb(exceptions) ORDER BY kind,source_id) FROM exceptions),'[]') AS exceptions`,[account]);
+  const row=rows[0];
+  const equity=(await client.query(`SELECT trim_scale($1::numeric+$2::numeric)::text AS equity,
+    trim_scale($1::numeric+$2::numeric-$3::numeric)::text AS "freeMargin"`,
+  [row.expectedBalance,row.unrealizedPnl,row.usedMargin])).rows[0];
+  return {...row,...equity,reconciled:row.expectedBalance===row.actualBalance && !row.exceptions.length};
+}
+
+export async function recordLiveReconciliation(client:PoolClient,account:string,reviewer:string) {
+  const report=await reconcileLiveAccount(client,account);
+  const id=randomUUID();
+  await client.query("INSERT INTO vexel_live.reconciliation_runs(id,account_id,started_by,report) VALUES($1,$2,$3,$4)",
+    [id,account,reviewer,report]);
+  for (const exception of report.exceptions as {kind:string;source_id:string}[]) {
+    await client.query("INSERT INTO vexel_live.reconciliation_exceptions VALUES($1,$2,$3,$4,$5)",
+      [randomUUID(),id,exception.source_id,exception.kind,exception.kind==="valuation_unavailable" ? "warning" : "critical"]);
+  }
+  if (report.expectedBalance!==report.actualBalance) {
+    await client.query("INSERT INTO vexel_live.reconciliation_exceptions VALUES($1,$2,$3,'balance_mismatch','critical')",
+      [randomUUID(),id,account]);
+  }
+  return {id,...report};
+}

@@ -24,4 +24,14 @@ Live migration 002 adds independent identity subjects, customer accounts, and ap
 
 Live migration 003 adds separate instrument specifications, entitlements, execution policies and risk policies. Proposal, review and activation roles are distinct. Overlapping active versions and executable pricing rights for the replay provider are denied. Staff can retire an entitlement and immediately remove it from the effective authority view. The view resolves the applicable policy IDs for an instrument with compatible source and instant-execution settings. It provides policy evidence for future admission. Validating actual quote provenance, financial rules, account margin and effective release authority still happens at the future execution boundary.
 
-Live order execution, separate journals, settlement, crypto controls and source-based reconciliation remain required. The demo accounting and manual withdrawal approval workflows remain in their existing service and database.
+## Isolated market-order lifecycle
+
+Live migrations 004–006 add chart-scoped double-entry pairs, separate quote evidence, orders, fills, dealing allocations, order audit/outbox, reconciliation history and durable requotes. The existing execution writer supplies quantity transitions, exact-price checking, fill identifiers and policy enforcement through live persistence. Account then instrument locks serialize competing orders and quote publication. Deferred database constraints require allocation, audit and accounting evidence before a fill can commit.
+
+The controlled execution service accepts explicitly marked fixture quotes with separately approved test entitlements. PostgreSQL requires both a dedicated `live_test_…` database name and a fixture capability schema created only by the integration test. Live deployment health rejects that schema. Commercial permissions use the separate entitlement model. Live service readiness remains blocked.
+
+The tested slice supports linear same-currency trades with fixed margin, per-lot commissions and partial and full closure. PostgreSQL NUMERIC computes amounts and rounds explicitly to the approved chart precision. The runtime refuses unsupported terms, portfolios it cannot fully value and missing or expired marks. Reconciliation independently reconstructs positions, realized P&L, commission, margin, an open-position mark and expected journal pairs, and can persist exceptions for review. Linked exact reversal pairs leave the original journal intact and unresolved differences visible.
+
+The PostgreSQL suite verifies a cold database-copy restore within the test cluster and retries the same close against the restored database. Production backup storage and cross-instance recovery still require a separate drill.
+
+The live HTTP trading API, identity-provider integration, commercial quote ingestion, FX and financing, automated pending and protective orders, liquidation, and live consumer delivery remain outstanding. Crypto settlement stays disabled. An independent custody and funding workflow must retain immutable Operations approval of the exact transaction and prevent self-approval before signing or broadcasting.

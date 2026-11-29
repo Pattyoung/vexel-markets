@@ -3,7 +3,10 @@ import type { Pool } from "pg";
 export async function verifyLiveDatabase(pool:Pool,expected:{database:string;id:string}) {
   if (!expected.database || !expected.id) throw new Error("Live database name and identity are required");
   const {rows:[boundary]}=await pool.query(`SELECT current_database() AS database,
-    to_regnamespace('vexel') IS NULL AS isolated,has_database_privilege(current_database(),'CREATE') AS database_create,
+    (to_regnamespace('vexel') IS NULL AND to_regnamespace('vexel_fixture_capability') IS NULL
+      AND to_regclass('vexel_live.reconciliation_runs') IS NOT NULL
+      AND to_regclass('vexel_live.requote_offers') IS NOT NULL) AS isolated,
+    has_database_privilege(current_database(),'CREATE') AS database_create,
     r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls AS privileged
     FROM pg_roles r WHERE r.rolname=current_user`);
   if (!boundary?.isolated || boundary.database!==expected.database || boundary.privileged || boundary.database_create) {

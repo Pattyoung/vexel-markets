@@ -14,13 +14,17 @@ async function main() {
   const verify=()=>verifyLiveDatabase(pool,{database,id});
   try { await verify(); } catch (error) { await pool.end(); throw error; }
   const server=createServer(async (request,response)=>{
-    if (request.method!=="GET" || request.url!=="/health") {
+    if (request.method!=="GET" || !["/health","/readiness"].includes(request.url ?? "")) {
       response.writeHead(404).end();
       return;
     }
     response.setHeader("Content-Type","application/json");
     response.setHeader("Cache-Control","no-store");
-    try { response.end(JSON.stringify(await verify())); }
+    try {
+      const status=await verify();
+      if (request.url==="/readiness") response.statusCode=503;
+      response.end(JSON.stringify(status));
+    }
     catch { response.writeHead(503).end(JSON.stringify({status:"database_unavailable"})); }
   });
   server.requestTimeout=10000;

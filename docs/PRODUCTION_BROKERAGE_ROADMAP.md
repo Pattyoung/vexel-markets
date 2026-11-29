@@ -47,4 +47,8 @@ Audit evidence comes from the [current architecture](SYSTEM_ARCHITECTURE.md), [i
 | P5 | Production dress rehearsal, after all required control paths operate in staging | Run independently scoped security, access, load, reorg, stale-feed, settlement and crash/failover exercises. Restore backups, replay the outbox, reconcile records and rehearse incident response and rollback. |
 | P6 | Separate launch decision, outside development approval | Verify legal authority, vendor rights and terms, capital and custody, and independent signed release approvals. Stage with all real capabilities off until formally authorized. Document release scope, expiry, rollback and blockers. |
 
-**Next increment** Deliver P1 as small reviewed changes after P0 agrees catalog and entitlement contracts. Start with additive migrations and a staff draft/approval workflow that can represent all target asset classes while leaving execution unavailable. Pair it with development/staging isolation and a regression run against the existing demo. Do not start a large refactor until the audit and this plan have been reviewed.
+## Isolated execution increment
+
+The isolated live schema has a shared-writer transaction for a same-currency linear CFD, chart-scoped journals, exact-price admission and durable requotes. It is exercised through a separate fixture-only PostgreSQL database and reconstructs position economics and accounting independently. The live deployment still exposes health with blocked readiness.
+
+The next execution increment is to introduce independently authorized commercial quote ingestion and a scoped live execution runtime. Extend the verified transaction to multi-instrument valuation, FX clearing, financing, pending and protective orders, and liquidation before a production operational exercise. Live settlement and custody are independently gated. See [isolated execution and evidence](LIVE_DATABASE_AND_EXECUTION_EVENTS.md).

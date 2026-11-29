@@ -10,7 +10,7 @@ import { DealingBook } from "../dealing/book";
 
 export const EXECUTION_POLICY = Symbol("EXECUTION_POLICY");
 
-interface Position {
+export interface Position {
   position_version: number;
   contract_version: string;
   remaining_lots: string;
@@ -26,13 +26,14 @@ export interface ExecutionRequest {
   positionId?: string;
 }
 
-interface ApprovedPlan {
+export interface ApprovedPlan {
   contractVersion: string;
   policyVersion: string;
   entitlementVersion: string;
   riskVersion?: string;
   remainingMargin: string;
   realizedPnl: string;
+  commissionAmount?: string;
   fx?: FxSettlement;
   fee?: ChargePlan;
   spreadPosting?: SpreadPosting;
@@ -46,7 +47,7 @@ export interface ExecutionPolicy {
     Promise<ApprovedPlan | "risk_rejected" | undefined>;
 }
 
-interface PreparedFill {
+export interface PreparedFill {
   request: ExecutionRequest;
   plan: ApprovedPlan;
   positionId: string;
@@ -55,19 +56,24 @@ interface PreparedFill {
   remaining: string;
 }
 
+export interface ExecutionPersistence<Result=unknown> {
+  position(client:PoolClient,request:ExecutionRequest):Promise<Position|undefined>;
+  commit(client:PoolClient,fill:PreparedFill,executionId:string,orderId:string,actor:string,correlation:string):Promise<Result>;
+}
+
 @Injectable()
 export class ExecutionWriter {
-  constructor(private readonly dealing: DealingBook,
+  constructor(@Inject(DealingBook) private readonly dealing: DealingBook|undefined,
     @Optional() @Inject(EXECUTION_POLICY) private readonly policy?: ExecutionPolicy) {}
 
-  async prepare(client: PoolClient, request: ExecutionRequest, displayedPrice: string): Promise<PreparedFill | string> {
+  async prepare(client: PoolClient, request: ExecutionRequest, displayedPrice: string, persistence?:ExecutionPersistence): Promise<PreparedFill | string> {
     if (!this.policy) return "execution_policy_unavailable";
     if (atoms(request.price) !== atoms(displayedPrice)) return "requested_price_unavailable";
     const delta = request.side === "buy" ? request.lots : `-${request.lots}`;
-    const { rows: [position] } = await client.query<Position>(`
+    const position = persistence ? await persistence.position(client,request) : (await client.query<Position>(`
       SELECT position_version,contract_version,remaining_lots::text FROM vexel.execution_positions
       WHERE position_id=$1 AND account_id=$2 AND instrument_id=$3 AND remaining_lots<>0`,
-    [request.positionId ?? null, request.account, request.instrument]);
+    [request.positionId ?? null, request.account, request.instrument])).rows[0];
     if (request.positionId && !position) return "invalid_position";
     const { rows: [quantity] } = await client.query<{ remaining: string; valid: boolean }>(`
       SELECT ($1::numeric+$2::numeric)::text AS remaining,
@@ -78,7 +84,7 @@ export class ExecutionWriter {
     if (!plan) return "execution_policy_unavailable";
     if (typeof plan === "string") return plan;
     if (!/^(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,10})?$/.test(plan.remainingMargin)
-        || !/^-?(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,2})?$/.test(plan.realizedPnl)) {
+        || !(persistence ? /^-?(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,10})?$/ : /^-?(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,2})?$/).test(plan.realizedPnl)) {
       throw new Error("Invalid decimal in execution policy result");
     }
     if (position && position.contract_version !== plan.contractVersion) return "execution_policy_unavailable";
@@ -86,9 +92,13 @@ export class ExecutionWriter {
       version: (position?.position_version ?? 0) + 1, delta, remaining: quantity.remaining };
   }
 
-  async commit(client: PoolClient, fill: PreparedFill, orderId: string, actor: string, correlation: string) {
+  async commit(client: PoolClient, fill: PreparedFill, orderId: string, actor: string, correlation: string): Promise<Record<string,unknown>>;
+  async commit<Result>(client: PoolClient, fill: PreparedFill, orderId: string, actor: string, correlation: string, persistence:ExecutionPersistence<Result>): Promise<Result>;
+  async commit(client: PoolClient, fill: PreparedFill, orderId: string, actor: string, correlation: string, persistence?:ExecutionPersistence) {
     const { request, plan, positionId, version, delta, remaining } = fill;
     const executionId = randomUUID();
+    if (persistence) return persistence.commit(client,fill,executionId,orderId,actor,correlation);
+    if (!this.dealing) throw new Error("Execution persistence is required");
     const { rows: [execution] } = await client.query(`
       INSERT INTO vexel.execution_fills (id,order_id,position_id,position_version,contract_version,execution_policy_version,
         entitlement_version,quote_id,price,delta_lots,remaining_lots,remaining_margin,realized_pnl,risk_version_id,fx_settlement_required,commission_required)

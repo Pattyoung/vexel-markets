@@ -1,4 +1,6 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
 import { Pool } from "pg";
 import { liveOrderPreflight } from "../src/live/admission";
 import { verifyLiveDatabase } from "../src/live/identity";
@@ -27,8 +29,22 @@ test("provisions a separate live schema and verifies an independently authentica
     createdRole=true;
     await admin.query(`CREATE DATABASE ${database}`);
     createdDatabase=true;
+    const legacyOwner=randomUUID();
+    const directory=path.resolve(__dirname,"../live-migrations");
+    const bootstrap=(await readdir(directory)).filter(file=>/^00[1-3]_.*\.sql$/.test(file)).sort();
+    await migrations.query(`CREATE SCHEMA vexel_live;
+      CREATE TABLE vexel_live.schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL)`);
+    for (const file of bootstrap) {
+      const sql=await readFile(path.join(directory,file),"utf8");
+      await migrations.query(sql);
+      await migrations.query("INSERT INTO vexel_live.schema_migrations VALUES($1,$2)",
+        [file,createHash("sha256").update(sql.replace(/\r\n/g,"\n")).digest("hex")]);
+    }
+    await migrations.query(`INSERT INTO vexel_live.identities(id,issuer,subject,role)
+      VALUES($1,'test-fixture','existing-isolated-customer','customer')`,[legacyOwner]);
     await migrate(migrations,"live",database);
     await migrate(migrations,"live",database);
+    expect((await migrations.query("SELECT id FROM vexel_live.identities WHERE id=$1",[legacyOwner])).rowCount).toBe(1);
     await expect(migrate(migrations)).rejects.toThrow("environment");
     await migrations.query(`REVOKE CONNECT,TEMPORARY ON DATABASE ${database} FROM PUBLIC`);
     await migrations.query(`GRANT CONNECT ON DATABASE ${database} TO ${user}`);

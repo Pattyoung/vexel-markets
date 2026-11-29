@@ -3,6 +3,7 @@ import type { IncomingMessage, Server } from "node:http";
 import { Injectable, Logger, type BeforeApplicationShutdown, type OnApplicationBootstrap } from "@nestjs/common";
 import { WebSocket, WebSocketServer } from "ws";
 import { AuthService } from "../auth";
+import { Database } from "../database";
 import { ConnectionManager } from "./connection";
 import { ReplayProvider, replayProvider } from "./provider";
 import { KrakenProvider, krakenProvider } from "./kraken";
@@ -22,9 +23,11 @@ export class MarketRuntime implements OnApplicationBootstrap, BeforeApplicationS
   private sockets?: WebSocketServer;
   private server?: Server;
 
-  constructor(private readonly market: MarketStore, private readonly auth: AuthService) {}
+  constructor(private readonly market: MarketStore, private readonly auth: AuthService,private readonly db:Database) {}
 
   async onApplicationBootstrap() {
+    const {rows:[boundary]}=await this.db.pool.query("SELECT environment FROM vexel.execution_environment WHERE singleton");
+    if (boundary?.environment!=="demo") throw new Error("Demo API requires the demo execution database");
     await this.market.guard(replayProvider, "feed_starting");
     await this.market.guard(krakenProvider,"feed_starting");
     if (process.env.KRAKEN_LIVE_FEED==="enabled") {
@@ -94,7 +97,7 @@ export class MarketRuntime implements OnApplicationBootstrap, BeforeApplicationS
         }
         const payload = monitor
           ? { type: "monitor", ...await this.market.admin() }
-          : { type: "quotes", mode: "demo", source: "per_instrument", instruments: await this.market.snapshot() };
+          : { type: "quotes", executionEnvironment:"demo", source: "per_instrument", instruments: await this.market.snapshot() };
         const update = JSON.stringify(payload);
         if (ws.bufferedAmount > 128 * 1024) ws.close(1013, "Consumer too slow");
         else if (last !== update && ws.readyState === WebSocket.OPEN) {

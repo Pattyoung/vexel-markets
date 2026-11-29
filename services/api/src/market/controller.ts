@@ -25,7 +25,7 @@ export class MarketController {
   constructor(private readonly market: MarketStore) {}
 
   @Roles("customer", "catalog", "operations", "auditor") @Get("market/snapshot")
-  async snapshot() { return { mode: "demo", source: "per_instrument", instruments: await this.market.snapshot() }; }
+  async snapshot() { return { executionEnvironment:"demo", source: "per_instrument", instruments: await this.market.snapshot() }; }
 
   @Roles("catalog", "operations", "auditor") @Get("market/:id/history")
   async history(@Param("id", uuid) id: string) { return { mode: "demo", quotes: await this.market.history(id) }; }

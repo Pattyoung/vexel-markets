@@ -299,7 +299,7 @@ function NativeFunding({account,deposit,post,refresh}:{account:string;deposit:bo
 
 function MarketOrders({ instruments, account, post, refresh }: { instruments: Row[]; account: string; post: Post; refresh: () => void }) {
   return <>
-    <Records label="Market instruments" rows={instruments.map(row => ({ ...row, ...(row.quote as Row ?? {}) }))} fields={["symbol", "source", "pricingStatus", "status", "bid", "ask", "executionEligible", "validUntil"]} />
+    <Records label="Market instruments" rows={instruments.map(row => ({ ...row, ...(row.quote as Row ?? {}) }))} fields={["symbol", "source", "priceOrigin", "pricingStatus", "status", "bid", "ask", "executionEligible", "validUntil"]} />
     <p className="fine">Demo orders record an admission decision. Fills, open positions, protection and position changes require approved execution rules.</p>
     {account && instruments.some(row => row.quote && row.source!=="kraken-spot") && <ActionForm label="Submit demo order request" fields={[
       { name: "symbol", label: "Instrument symbol" }, { name: "side", label: "Side (buy or sell)", pattern: "buy|sell" },
@@ -358,6 +358,7 @@ export function AdminWorkspace({ page }: { page: string }) {
     {(page === "/orders" || page === "/risk") && <Panel title="Trade automation">
       <Readout data={automation.data}>{value=><>
         <Records label="Worker health" rows={[value.worker as Row]} />
+        <Records label="Worker failure history" rows={rowsFrom(value,"failures")} fields={["work_type","work_id","error_code","occurred_at"]} />
         <Records label="Pending and protective instructions" rows={rowsFrom(value,"instructions")} fields={["id","account_id","instrument_id","kind","status","reason","order_id"]} />
         <Records label="Automation events" rows={rowsFrom(value,"events")} fields={["instruction_id","status","reason","quote_id","order_id"]} />
         <Records label="Account risk events" rows={rowsFrom(value,"risk")} fields={["account_id","status","evidence","order_id"]} />

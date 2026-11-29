@@ -67,17 +67,31 @@ export class TradeAutomation implements OnApplicationBootstrap, OnModuleDestroy 
       WHERE status IN ('working','armed') AND ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT 50`,[this.cursor]);
     for (const row of rows) {
       try { await this.activate(row.id); }
-      catch { this.failures++; this.logger.error(`Trade automation transaction failed for ${row.id}`); }
+      catch (error) { await this.recordFailure("instruction",row.id,error); }
     }
     this.cursor=rows.length===50 ? rows[49].id : null;
-    const risk=await this.db.pool.query<{account_id:string}>(`SELECT DISTINCT account_id FROM vexel.execution_positions
-      WHERE remaining_lots<>0 AND ($1::uuid IS NULL OR account_id>$1) ORDER BY account_id LIMIT 50`,[this.riskCursor]);
+    const risk=await this.db.pool.query<{account_id:string}>(`SELECT account_id FROM (
+      SELECT account_id FROM vexel.execution_positions WHERE remaining_lots<>0
+      UNION
+      SELECT account_id FROM (SELECT DISTINCT ON (account_id) account_id,status
+        FROM vexel.automated_risk_events ORDER BY account_id,id DESC) latest WHERE status<>'healthy'
+      ) pending WHERE ($1::uuid IS NULL OR account_id>$1) ORDER BY account_id LIMIT 50`,[this.riskCursor]);
     for (const row of risk.rows) {
       try { await this.monitorRisk(row.account_id); }
-      catch { this.failures++;this.logger.error(`Risk automation transaction failed for ${row.account_id}`); }
+      catch (error) { await this.recordFailure("risk",row.account_id,error); }
     }
     this.riskCursor=risk.rows.length===50 ? risk.rows[49].account_id : null;
     this.lastSuccess=new Date();
+  }
+
+  private async recordFailure(type:"instruction"|"risk",id:string,error:unknown) {
+    this.failures++;
+    this.logger.error(`Trade automation ${type} transaction failed for ${id}`);
+    const code=typeof error==="object" && error!==null && "code" in error ? String(error.code) : "";
+    await this.db.pool.query(`INSERT INTO vexel.automation_worker_failures (work_type,work_id,error_code)
+      SELECT $1,$2,$3 WHERE NOT EXISTS (SELECT 1 FROM vexel.automation_worker_failures
+        WHERE work_type=$1 AND work_id=$2 AND error_code=$3 AND occurred_at>clock_timestamp()-interval '1 minute')`,
+    [type,id,/^[0-9A-Z]{5}$/.test(code) ? code : "WORK_FAILED"]).catch(()=>{});
   }
 
   private async lockAccount(client:PoolClient,account:string,actor?:string) {
@@ -266,7 +280,17 @@ export class TradeAutomation implements OnApplicationBootstrap, OnModuleDestroy 
         FROM vexel.execution_positions p JOIN vexel.execution_fills opening
         ON opening.position_id=p.position_id AND opening.position_version=1
         WHERE p.account_id=$1 AND p.remaining_lots<>0 ORDER BY p.remaining_margin DESC,p.position_id`,[accountId]);
-      if (!positions.length) return;
+      if (!positions.length) {
+        const {rows:[prior]}=await client.query(`SELECT status,risk_policy_id FROM vexel.automated_risk_events
+          WHERE account_id=$1 ORDER BY id DESC LIMIT 1`,[accountId]);
+        if (prior && prior.status!=="healthy") {
+          const evidence={reason:"no_open_positions",automated:true};
+          await client.query(`INSERT INTO vexel.automated_risk_events(account_id,risk_policy_id,status,evidence)
+            VALUES ($1,$2,'healthy',$3)`,[accountId,prior.risk_policy_id,evidence]);
+          await audit(client,state.owner,"automation.risk_healthy","account",accountId,randomUUID(),evidence);
+        }
+        return;
+      }
       await lockMarket(client,accountId,positions[0].instrument_id);
       const a=await effectiveAuthority(client,positions[0].instrument_id);
       if (!a) return;
@@ -336,6 +360,8 @@ export class TradeAutomation implements OnApplicationBootstrap, OnModuleDestroy 
     const {rows:risk}=await this.db.pool.query(`SELECT e.* FROM vexel.automated_risk_events e JOIN vexel.trading_accounts a ON a.id=e.account_id
       JOIN vexel.customers c ON c.id=a.customer_id WHERE ($1::uuid IS NULL OR c.user_id=$1) AND ($2::uuid IS NULL OR a.id=$2)
       ORDER BY e.id DESC LIMIT 100`,[actor ?? null,account ?? null]);
-    return {mode:"demo",instructions,events,risk,...(!actor ? {worker:{lastSuccess:this.lastSuccess,failures:this.failures}} : {})};
+    const failures=!actor ? (await this.db.pool.query(`SELECT work_type,work_id,error_code,occurred_at
+      FROM vexel.automation_worker_failures ORDER BY id DESC LIMIT 100`)).rows : undefined;
+    return {mode:"demo",instructions,events,risk,...(!actor ? {failures,worker:{lastSuccess:this.lastSuccess,failures:this.failures}} : {})};
   }
 }

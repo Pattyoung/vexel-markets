@@ -24,7 +24,8 @@ class Reason {
 
 export async function effectiveAuthority(client: PoolClient, instrument: string): Promise<Authority | undefined> {
   const { rows } = await client.query<Version>(
-    "SELECT id,kind,terms,effective_to FROM vexel.effective_trading_versions WHERE instrument_id=$1", [instrument]);
+    `SELECT id,kind,terms,effective_to FROM vexel.effective_trading_versions
+     WHERE instrument_id=$1 AND (kind NOT IN ('execution','risk') OR coalesce(terms->>'environment','demo')='demo')`, [instrument]);
   if (rows.length !== kinds.length) return undefined;
   return Object.fromEntries(rows.map(row => [row.kind, row])) as Authority;
 }

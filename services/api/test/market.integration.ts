@@ -14,7 +14,7 @@ import { TradeAutomation } from "../src/execution/automation";
 import { MarketStore } from "../src/market/store";
 import { migrate } from "../src/migration-runner";
 
-jest.setTimeout(90_000);
+jest.setTimeout(180_000);
 let app: INestApplication;
 let db: Database;
 let base: string;
@@ -127,8 +127,10 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   await ingest(0);
   await ingest(1);
   const update = await quotes;
+  expect(update).toMatchObject({executionEnvironment:"demo"});
+  expect(update).not.toHaveProperty("mode");
   const quote = update.instruments.find((entry: any) => entry.instrumentId === id).quote;
-  expect(quote).toMatchObject({ bid: "100.03", ask: "100.06", policyId: proposal.body.id });
+  expect(quote).toMatchObject({ bid: "100.03", ask: "100.06", policyId: proposal.body.id, priceOrigin:"historical_replay" });
   expect(await db.transaction(client => market.lockUsableQuote(client, id, quote.id))).toBeDefined();
   const evidence = await call(`/admin/market/quotes/${quote.id}`, ops);
   expect(evidence.body.reference).toMatchObject({ raw: { n: 1, bid: "100.04", ask: "100.06" }, dataset: "synthetic-test-fixture" });
@@ -281,9 +283,9 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   const sessionWindow = { sessionFrom: startAt,sessionTo: endAt };
   const feed = { provider:"sourced-replay",feed:"synthetic-test-fixture",...sessionWindow };
   const authorityPath = "/admin/trading-authority";
-  const propose = async (kind: string,terms: object) => {
+  const propose = async (kind: string,terms: object,from=startAt,to=endAt) => {
     const response = await call(`${authorityPath}/instruments/${id}`,catalog,
-      { kind,terms,effectiveFrom:startAt,effectiveTo:endAt });
+      { kind,terms,effectiveFrom:from,effectiveTo:to });
     expect(response.status).toBe(201);
     return response.body.id;
   };
@@ -706,15 +708,16 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   const entityInstructions=tradingEndpoint+"/automation";
   const protective=await call(entityInstructions,token,{instrumentId:id,kind:"protection",side:"sell",
     positionId:protectedTrade.body.positionId,stopLoss:"100.10",takeProfit:"100.18",trail:"0.05"},randomUUID());
-  expect(protective.body.status).toBe("working");
+  expect(protective.body).toMatchObject({status:"working"});
   const daemon=app.get(TradeAutomation);
   await ingest(19,0,true);
   await Promise.all([daemon.activate(protective.body.id),daemon.activate(protective.body.id)]);
   expect((await call(entityInstructions,token)).body.instructions)
     .toContainEqual(expect.objectContaining({id:protective.body.id,status:"filled",reason:"take_profit"}));
-  const expiry=await call(entityInstructions,token,{...terms,expiresAt:new Date(Date.now()+600).toISOString()},randomUUID());
-  expect(expiry.body.status).toBe("working");
-  await new Promise(resolve=>setTimeout(resolve,700));
+  const expiryAt=Date.now()+3000;
+  const expiry=await call(entityInstructions,token,{...terms,expiresAt:new Date(expiryAt).toISOString()},randomUUID());
+  expect(expiry.body).toMatchObject({status:"working"});
+  await new Promise(resolve=>setTimeout(resolve,Math.max(0,expiryAt-Date.now()+50)));
   await daemon.activate(expiry.body.id);
   expect((await call(entityInstructions,token)).body.instructions)
     .toContainEqual(expect.objectContaining({id:expiry.body.id,status:"expired"}));
@@ -734,6 +737,8 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   expect(scan.body.risk).toContainEqual(expect.objectContaining({status:"stop_out",order_id:expect.any(String)}));
   expect((await call(tradingEndpoint+"/positions",token)).body.positions).toEqual([]);
   expect((await db.pool.query("SELECT count(*)::int AS count FROM vexel.execution_fills WHERE position_id=$1",[riskTrade.body.positionId])).rows[0].count).toBe(2);
+  await daemon.monitorRisk(trading);
+  expect((await call(tradingEndpoint+"/automation",token)).body.risk).toContainEqual(expect.objectContaining({status:"healthy"}));
   expect((await call(reports+"/reconciliation",finance)).body).toMatchObject({reconciled:true,exceptions:[]});
   // Synthetic PostgreSQL fixture exercises the permission boundary, never the real provider.
   const livePolicy=await call(`/admin/market/instruments/${id}/policies`,catalog,{provider:"kraken-spot",
@@ -741,28 +746,60 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
     futureSkewMs:0,maxMoveBps:100,recoveryTicks:2});
   expect(livePolicy.status).toBe(201);
   expect((await call(`/admin/market/policies/${livePolicy.body.id}/approval`,ops,{reason:"Synthetic isolation fixture"})).status).toBe(201);
-  const liveTick=async (n:number)=>{
+  const liveTick=async (n:number,tradeId?:string)=>{
     const t=Date.now();
     return market.ingest({provider:"kraken-spot",dataset:"kraken-spot-wsv2-book",symbol:"BTC/USD",
-      epoch,sourceSequence:String(n),sourceAt:new Date(t).toISOString(),receivedAt:t,replayAt:t,
+      epoch,sourceSequence:String(n).padStart(4,"0"),sourceAt:new Date(t).toISOString(),receivedAt:t,replayAt:t,tradeId,
       raw:{syntheticFixture:true},bid:"100.14",ask:"100.16"});
   };
   await liveTick(1);
   expect((await market.snapshot()).find(row=>row.instrumentId===id))
     .toMatchObject({pricingStatus:"LIVE_PERMISSION_PENDING",quote:null});
-  const liveRights=await propose("entitlement",{provider:"kraken-spot",feed:"kraken-spot-wsv2-book",providerSymbol:"BTC/USD",
+  expect(await market.liveSymbols()).not.toContain("BTC/USD");
+  const liveTerms={provider:"kraken-spot",feed:"kraken-spot-wsv2-book",providerSymbol:"BTC/USD",
     liveStatus:"LIVE_AUTHORIZED",internalUse:true,customerDisplay:true,derivedPricing:true,commercialExecution:true,
-    agreementReference:"synthetic internal test fixture only"});
+    agreementReference:"synthetic internal test fixture only"};
+  const liveRights=await propose("entitlement",liveTerms);
   expect((await transition(rights,"retire",ops)).status).toBe(201);
   expect((await transition(liveRights,"review",finance)).status).toBe(201);
   expect((await transition(liveRights,"activate",ops)).status).toBe(201);
+  expect(await market.liveSymbols()).toContain("BTC/USD");
   await liveTick(2);
   await liveTick(3);
   const approvedLive=(await market.snapshot()).find(row=>row.instrumentId===id);
-  expect(approvedLive).toMatchObject({pricingStatus:"LIVE_AUTHORIZED",quote:{bid:"100.13",ask:"100.16",executionEligible:false}});
+  expect(approvedLive).toMatchObject({pricingStatus:"LIVE_AUTHORIZED",quote:{bid:"100.13",ask:"100.16",priceOrigin:"live",executionEligible:false}});
+  expect((await db.pool.query("SELECT quote_id FROM vexel.live_executable_quote_candidates WHERE quote_id=$1",
+    [approvedLive.quote.id])).rowCount).toBe(0);
   expect(await db.transaction(client=>market.lockUsableQuote(client,id,approvedLive.quote.id))).toBeUndefined();
   expect((await call(path,token,{...open,quoteId:approvedLive.quote.id},randomUUID())).body)
     .toMatchObject({status:"rejected",quoteId:null,displayedPrice:null,executionId:null});
   await market.guard("kraken-spot","feed_disconnected");
   expect((await market.snapshot()).find(row=>row.instrumentId===id)).toMatchObject({pricingStatus:"UNAVAILABLE",quote:null});
+  await liveTick(4);
+  await liveTick(5);
+  expect((await market.snapshot()).find(row=>row.instrumentId===id)?.quote).toMatchObject({priceOrigin:"live"});
+  await liveTick(6,"verified-before-retirement");
+  expect((await transition(liveRights,"retire",ops)).status).toBe(201);
+  expect(await market.liveSymbols()).not.toContain("BTC/USD");
+  expect((await market.snapshot()).find(row=>row.instrumentId===id)?.quote).toBeNull();
+  await liveTick(7,"ignored-after-retirement");
+
+  const from=Date.now()+2000,to=from+2500;
+  const scheduled=await propose("entitlement",liveTerms,new Date(from).toISOString(),new Date(to).toISOString());
+  expect((await transition(scheduled,"review",finance)).status).toBe(201);
+  expect((await transition(scheduled,"activate",ops)).status).toBe(201);
+  expect(await market.liveSymbols()).not.toContain("BTC/USD");
+  await liveTick(8,"ignored-before-effective");
+  await new Promise(resolve=>setTimeout(resolve,Math.max(0,from-Date.now()+40)));
+  expect(await market.liveSymbols()).toContain("BTC/USD");
+  await liveTick(9);
+  await liveTick(10);
+  expect(Date.parse((await market.snapshot()).find(row=>row.instrumentId===id)?.quote.validUntil)).toBe(to);
+  await new Promise(resolve=>setTimeout(resolve,Math.max(0,to-Date.now()+40)));
+  expect(await market.liveSymbols()).not.toContain("BTC/USD");
+  expect((await market.snapshot()).find(row=>row.instrumentId===id)?.quote).toBeNull();
+  await liveTick(11,"ignored-after-expiry");
+  const trades=await db.pool.query("SELECT trade_id FROM vexel.live_market_trades WHERE entitlement_id=ANY($1::uuid[])",
+    [[liveRights,scheduled]]);
+  expect(trades.rows).toEqual([{trade_id:"verified-before-retirement"}]);
 });

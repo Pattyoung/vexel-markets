@@ -1,6 +1,7 @@
 {
   "name": "@vexel/ui",
   "private": true,
+  "engines": { "node": ">=22.13.0 <23" },
   "exports": {
     ".": "./index.ts",
     "./styles.css": "./styles.css",

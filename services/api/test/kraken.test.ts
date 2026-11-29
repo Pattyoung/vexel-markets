@@ -1,10 +1,16 @@
 import { crc32 } from "node:zlib";
-import { KrakenBook } from "../src/market/kraken";
+import { KrakenBook, KrakenProvider } from "../src/market/kraken";
 import { price, unavailable } from "../src/market/pricing";
 
 const bids=[{price:"100.00",qty:"1.2500"}],asks=[{price:"100.01",qty:"2.0000"}];
 const original=String(crc32("10001200001000012500"));
 const timestamp="2026-11-29T12:00:00.000001Z";
+
+test("the Node runtime supports lossless parsing before Kraken connects",()=>{
+ expect(()=>new KrakenProvider(["BTC/USD"])).not.toThrow();
+ expect(JSON.parse("100.0100",((_key: string,value: unknown,context: { source: string })=>
+   typeof value==="number" ? context.source : value) as (key: string,value: unknown)=>unknown)).toBe("100.0100");
+});
 
 test("requires snapshot and validates a lossless book checksum",()=>{
  const book=new KrakenBook();

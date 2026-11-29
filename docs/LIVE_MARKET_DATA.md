@@ -29,3 +29,12 @@ No real-money instrument is enabled. Live execution requires explicit signed dis
 ## Verification evidence
 
 An isolated public WebSocket probe using the production adapter code subscribed to BTC/USD and ETH/USD and observed 11 checksum-validated book updates and one trade update. It did not write data to Vexel or display it to customers. The PostgreSQL entitlement fixture uses synthetic observations expressly for testing the permission and ledger boundaries.
+# Runtime and entitlement hardening
+
+Use Node 22.13 or a later Node 22 patch. The workspace version file, CI workflow and API container target Node 22. The Kraken parser checks for lossless JSON numeric source text at construction.
+
+Migration 019 checks the approval window against the PostgreSQL wall clock when selecting subscriptions, persisting live trade evidence and attaching authority to a generated quote. Quote validity ends at or before entitlement expiry. Retiring a version suppresses its prices in customer snapshots. Physical upstream subscription changes reconcile on the existing manager interval.
+
+Customer quote payloads expose `priceOrigin` as `live` or `historical_replay`. The stream's `executionEnvironment` identifies the account execution environment separately. The API refuses to start against a database whose environment marker is outside the supported demo configuration. Migration 018's demo fill restriction remains in place.
+
+The live quote candidate view is read-only evidence for a future isolated deployment. It requires authorized live provenance and live execution and risk policy versions. Live accounts, journal posting, reconciliation and trading release are future work and require a separately provisioned database and independent approval.

@@ -67,10 +67,16 @@ export class MarketStore {
 
   async ingest(delivery: Delivery) {
     await this.db.transaction(async client => {
+      const live=delivery.provider!==replayProvider;
+      if (live) {
+        // Authority transitions acquire this instrument lock before changing the effective version.
+        const mapped=await client.query(`SELECT i.id FROM vexel.instruments i JOIN vexel.market_heads h ON h.instrument_id=i.id
+          WHERE h.provider=$1 AND h.provider_symbol=$2 AND i.listed FOR SHARE OF i`,[delivery.provider,delivery.symbol]);
+        if (!mapped.rowCount) return;
+      }
       const { rows: [head] } = await client.query<Head>(`SELECT ${headFields}
         FROM vexel.market_heads h JOIN vexel.price_policies p ON p.id=h.policy_id
         WHERE h.provider=$1 AND h.provider_symbol=$2 FOR UPDATE OF h`, [delivery.provider, delivery.symbol]);
-      const live=delivery.provider!==replayProvider;
       const permission=live && head && delivery.provider===krakenProvider && delivery.dataset===krakenBookDataset
         ? (await client.query("SELECT * FROM vexel.live_market_permissions WHERE policy_id=$1",[head.policy_id])).rows[0] : undefined;
       if (live && !permission) {
@@ -103,10 +109,12 @@ export class MarketStore {
       if (!head || !output) return;
       if (output.quote && (!permission || (permission.derived_pricing && permission.effective_to.getTime()>now))) {
         const quote = randomUUID();
+        const validUntil = Math.min(output.quote.validUntil,permission?.effective_to.getTime() ?? Infinity);
         await client.query(`INSERT INTO vexel.broker_quotes VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-        [quote, head.instrument_id, head.policy_id, reference, output.quote.bid, output.quote.ask, clock.now, new Date(Math.min(output.quote.validUntil,permission?.effective_to.getTime() ?? Infinity))]);
+        [quote, head.instrument_id, head.policy_id, reference, output.quote.bid, output.quote.ask, clock.now, new Date(validUntil)]);
         if (permission) await client.query("INSERT INTO vexel.live_quote_authority VALUES ($1,$2)",[quote,permission.entitlement_id]);
         output.state.quoteId = quote;
+        output.state.validUntil = validUntil;
       }
       await this.setHead(client, head, output.state, reference);
     });
@@ -153,12 +161,14 @@ export class MarketStore {
           AND (h.state->>'validUntil')::bigint>extract(epoch FROM clock_timestamp())*1000 THEN lp.status
         WHEN h.provider='kraken-spot' AND qa.quote_id IS NULL THEN 'UNAVAILABLE'
         WHEN q.id IS NULL THEN 'UNAVAILABLE' ELSE lp.status END AS "pricingStatus",
-      CASE WHEN (h.state->>'status') IN ('available','recovering') AND coalesce((h.state->>'validUntil')::bigint,0) <= extract(epoch FROM clock_timestamp()) * 1000
+      CASE WHEN h.provider='kraken-spot' AND lp.policy_id IS NULL THEN 'unavailable'
+        WHEN (h.state->>'status') IN ('available','recovering') AND coalesce((h.state->>'validUntil')::bigint,0) <= extract(epoch FROM clock_timestamp()) * 1000
         THEN 'unavailable' ELSE coalesce(h.state->>'status','unavailable') END AS status,
       CASE WHEN i.listed AND q.id IS NOT NULL AND coalesce(entitlement.terms->>'liveStatus','') NOT IN ('DELAYED','SUSPENDED')
         AND (h.provider='sourced-replay' OR (lp.status='LIVE_AUTHORIZED' AND lp.customer_display AND qa.quote_id IS NOT NULL))
         THEN jsonb_build_object('id',q.id,'bid',q.bid::text,'ask',q.ask::text,'validUntil',q.valid_until,
-          'policyId',q.policy_id,'sourceAt',r.source_at,'entitlementId',qa.entitlement_id) END AS quote
+          'policyId',q.policy_id,'sourceAt',r.source_at,'entitlementId',qa.entitlement_id,
+          'priceOrigin',CASE WHEN h.provider='sourced-replay' THEN 'historical_replay' ELSE 'live' END) END AS quote
       FROM vexel.instruments i LEFT JOIN vexel.market_heads h ON h.instrument_id=i.id
       LEFT JOIN vexel.broker_quotes q ON q.id=(h.state->>'quoteId')::uuid AND h.state->>'status'='available' AND q.valid_until>clock_timestamp()
       LEFT JOIN vexel.live_market_permissions lp ON lp.policy_id=h.policy_id
@@ -170,7 +180,12 @@ export class MarketStore {
       for (const row of rows) {
         if (!row.quote) continue;
         const authority = await effectiveAuthority(client,row.instrumentId);
-        row.quote.executionEligible = Boolean(authority && await entitledQuote(client,row.instrumentId,row.quote.id,authority));
+        row.quote.executionEligible = Boolean(row.source===replayProvider && authority && await entitledQuote(client,row.instrumentId,row.quote.id,authority));
+        if (Date.parse(row.quote.validUntil)<=Date.now()) {
+          row.quote=null;
+          row.status="unavailable";
+          row.pricingStatus="UNAVAILABLE";
+        }
       }
       return rows;
     });

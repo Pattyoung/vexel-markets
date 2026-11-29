@@ -1,0 +1,24 @@
+name: Verify
+on: [push, pull_request]
+jobs:
+  workspace:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test
+      - run: pnpm --filter @vexel/api test
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.7.1
+      - run: VEXEL_ANVIL_EXECUTABLE="$(command -v anvil)" pnpm --filter @vexel/api test:integration
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:e2e

@@ -38,8 +38,28 @@ test("provisions a separate live schema and verifies an independently authentica
     await expect(verifyLiveDatabase(runtime,{database,id:randomUUID()})).rejects.toThrow("identity");
     await expect(verifyLiveDatabase(migrations,{database,id:identity.database_id})).rejects.toThrow("role");
     await expect(runtime.query("UPDATE vexel_live.environment SET release_state='blocked'")).rejects.toMatchObject({code:"42501"});
+    await expect(runtime.query("SELECT * FROM vexel_live.current_account_eligibility")).rejects.toMatchObject({code:"42501"});
     const {rows:[relations]}=await runtime.query("SELECT to_regclass('vexel.users') AS users,to_regclass('vexel.operations') AS cash");
     expect(relations).toEqual({users:null,cash:null});
+    const customer=randomUUID(), reviewer=randomUUID(), account=randomUUID();
+    await migrations.query(`INSERT INTO vexel_live.identities(id,issuer,subject,role) VALUES
+      ($1,'test-customer-issuer','demo-isolated-fixture','customer'),
+      ($2,'test-staff-issuer','demo-isolated-reviewer','compliance_reviewer')`,[customer,reviewer]);
+    await migrations.query(`INSERT INTO vexel_live.accounts(id,customer_id,legal_entity,currency)
+      VALUES($1,$2,'isolated-test-entity','USD')`,[account,customer]);
+    const state=async()=>(await migrations.query(`SELECT decision,eligible FROM vexel_live.current_account_eligibility WHERE account_id=$1`,
+      [account])).rows[0];
+    const decide=(actor:string,decision:string,validUntil:Date|null)=>migrations.query(`INSERT INTO vexel_live.account_eligibility
+      (id,account_id,reviewer_id,decision,evidence_reference,valid_until) VALUES($1,$2,$3,$4,'isolated-test-evidence',$5)`,
+    [randomUUID(),account,actor,decision,validUntil]);
+    expect(await state()).toEqual({decision:null,eligible:false});
+    await expect(decide(customer,"approved",new Date(Date.now()+60000))).rejects.toMatchObject({code:"23503"});
+    await expect(decide(reviewer,"approved",new Date(Date.now()-1000))).rejects.toMatchObject({code:"23514"});
+    await decide(reviewer,"approved",new Date(Date.now()+60000));
+    expect(await state()).toEqual({decision:"approved",eligible:true});
+    await decide(reviewer,"suspended",null);
+    expect(await state()).toEqual({decision:"suspended",eligible:false});
+    await expect(migrations.query("DELETE FROM vexel_live.account_eligibility")).rejects.toThrow("immutable");
   } finally {
     await runtime.end();
     await migrations.end();

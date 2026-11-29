@@ -228,7 +228,7 @@ export function LiveTerminal(){
             <label>Side <select value={side} onChange={event=>setSide(event.target.value)}><option value="buy">Buy</option><option value="sell">Sell</option></select></label>
             <label>Volume (lots) <input value={lots} inputMode="decimal" onChange={event=>setLots(event.target.value)} /></label>
             <p>Order type Market · Financing {spec?.financing ?? "Unavailable"}</p>
-            <button className="action" disabled={!quote} onClick={()=>setPinned(quote)}>Use displayed test quote</button>
+            <button className="action" disabled={!quote} onClick={()=>{if (quote) setPinned(quote);}}>Use displayed test quote</button>
             {pinned && <p>Requested test quote {pinned.bid} / {pinned.ask}</p>}
             {estimate?.status==="invalid_volume" && <p role="alert">Volume is outside the instrument limits or increment.</p>}
             {estimate?.status==="estimated" && <p>Estimated margin {estimate.margin} {estimate.currency} · Commission {estimate.commission}</p>}

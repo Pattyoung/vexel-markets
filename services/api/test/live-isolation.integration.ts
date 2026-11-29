@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { Pool } from "pg";
+import { liveOrderPreflight } from "../src/live/admission";
 import { verifyLiveDatabase } from "../src/live/identity";
 import { migrate } from "../src/migration-runner";
 
@@ -60,6 +61,64 @@ test("provisions a separate live schema and verifies an independently authentica
     await decide(reviewer,"suspended",null);
     expect(await state()).toEqual({decision:"suspended",eligible:false});
     await expect(migrations.query("DELETE FROM vexel_live.account_eligibility")).rejects.toThrow("immutable");
+
+    const author=randomUUID(), policyReviewer=randomUUID(), activator=randomUUID(), instrument=randomUUID();
+    await migrations.query(`INSERT INTO vexel_live.identities(id,issuer,subject,role) VALUES
+      ($1,'test-staff-issuer','fixture-author','policy_author'),
+      ($2,'test-staff-issuer','fixture-policy-reviewer','policy_reviewer'),
+      ($3,'test-staff-issuer','fixture-activator','policy_activator')`,[author,policyReviewer,activator]);
+    await migrations.query("INSERT INTO vexel_live.instruments VALUES($1,'FIXTURE','forex')",[instrument]);
+    const propose=async(kind:string,terms:object)=>{
+      const version=randomUUID();
+      await migrations.query(`INSERT INTO vexel_live.trading_versions(id,instrument_id,kind,terms,effective_window,proposed_by)
+        VALUES($1,$2,$3,$4,tstzrange(now()-interval '1 minute',now()+interval '1 hour','[)'),$5)`,
+      [version,instrument,kind,{environment:"live",...terms},author]);
+      return version;
+    };
+    const review=(version:string,actor:string)=>migrations.query(`INSERT INTO vexel_live.trading_version_reviews
+      (version_id,reviewer,evidence_reference) VALUES($1,$2,'isolated-fixture-review')`,[version,actor]);
+    const activate=(version:string,actor:string)=>migrations.query(`INSERT INTO vexel_live.trading_version_activations
+      (version_id,activated_by) VALUES($1,$2)`,[version,actor]);
+    const feed={provider:"isolated-fixture-provider",feed:"fixture",providerSymbol:"FIXTURE"};
+    const spec=await propose("specification",feed);
+    const denied=await propose("entitlement",{...feed,customerDisplay:true});
+    await review(denied,policyReviewer);
+    await expect(activate(denied,activator)).rejects.toThrow("pricing rights are incomplete");
+    const rights=await propose("entitlement",{...feed,liveStatus:"LIVE_AUTHORIZED",internalUse:true,customerDisplay:true,
+      derivedPricing:true,commercialExecution:true,agreementReference:"isolated-fixture-only"});
+    const execution=await propose("execution",{model:"instant",exactPrice:true});
+    const risk=await propose("risk",{});
+    await expect(review(spec,author)).rejects.toMatchObject({code:"23503"});
+    await expect(activate(spec,activator)).rejects.toMatchObject({code:"23503"});
+    for (const version of [spec,rights,execution,risk]) {
+      await review(version,policyReviewer);
+      await expect(activate(version,policyReviewer)).rejects.toMatchObject({code:"23503"});
+      await activate(version,activator);
+    }
+    const authority=()=>migrations.query("SELECT * FROM vexel_live.effective_instrument_authority WHERE instrument_id=$1",[instrument]);
+    expect((await authority()).rows).toEqual([{instrument_id:instrument,specification_id:spec,entitlement_id:rights,
+      execution_policy_id:execution,risk_policy_id:risk}]);
+    await decide(reviewer,"approved",new Date(Date.now()+60000));
+    const preflight=async(owner:string)=>{
+      const client=await migrations.connect();
+      try {
+        await client.query("BEGIN");
+        return await liveOrderPreflight(client,owner,account,instrument);
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+    };
+    await expect(preflight(randomUUID())).resolves.toEqual({status:"blocked",reason:"account_unavailable"});
+    await expect(preflight(customer)).resolves.toMatchObject({status:"blocked",reason:"live_release_blocked",
+      evidence:{specificationId:spec,entitlementId:rights,executionPolicyId:execution,riskPolicyId:risk}});
+    const overlap=await propose("execution",{model:"instant",exactPrice:true});
+    await review(overlap,policyReviewer);
+    await expect(activate(overlap,activator)).rejects.toThrow("overlaps an active policy");
+    await migrations.query(`INSERT INTO vexel_live.trading_version_retirements(version_id,retired_by,reason)
+      VALUES($1,$2,'fixture withdrawal of rights')`,[rights,activator]);
+    expect((await authority()).rows).toEqual([]);
+    await expect(preflight(customer)).resolves.toEqual({status:"blocked",reason:"instrument_authority_unavailable"});
   } finally {
     await runtime.end();
     await migrations.end();

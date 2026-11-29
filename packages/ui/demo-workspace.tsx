@@ -359,6 +359,8 @@ export function AdminWorkspace({ page }: { page: string }) {
       <Readout data={automation.data}>{value=><>
         <Records label="Worker health" rows={[value.worker as Row]} />
         <Records label="Worker failure history" rows={rowsFrom(value,"failures")} fields={["work_type","work_id","error_code","occurred_at"]} />
+        <Records label="Event consumer lag" rows={rowsFrom(value.queue as Row ?? {},"lag")} fields={["stream","subject","head","checkpoint","outstanding","oldest_unprocessed_at"]} />
+        <Records label="Event processing exceptions" rows={rowsFrom(value.queue as Row ?? {},"failures")} fields={["stream","subject","sequence","reason","recovered","occurred_at"]} />
         <Records label="Pending and protective instructions" rows={rowsFrom(value,"instructions")} fields={["id","account_id","instrument_id","kind","status","reason","order_id"]} />
         <Records label="Automation events" rows={rowsFrom(value,"events")} fields={["instruction_id","status","reason","quote_id","order_id"]} />
         <Records label="Account risk events" rows={rowsFrom(value,"risk")} fields={["account_id","status","evidence","order_id"]} />

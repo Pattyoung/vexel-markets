@@ -76,3 +76,15 @@ test("disconnect invalidates immediately and a new epoch must validate again", a
   await manager.cycle(time + 1003);
   expect(state.status).toBe("available");
 });
+test("retains a source delivery until its ingestion transaction succeeds",async()=>{
+  const delivery={...tick(1),provider:"sourced-replay",dataset:"test",symbol:"TEST"};
+  const provider={id:"sourced-replay",connect:jest.fn(),close:jest.fn(),read:jest.fn()
+    .mockResolvedValueOnce(delivery).mockResolvedValue(undefined)};
+  const ingest=jest.fn().mockRejectedValueOnce(new Error("storage unavailable")).mockResolvedValue(undefined);
+  const manager=new ConnectionManager(provider,{guard:jest.fn(),ingest});
+  await expect(manager.cycle(time)).rejects.toThrow("storage unavailable");
+  expect(provider.read).toHaveBeenCalledTimes(1);
+  await manager.cycle(time+1);
+  expect(ingest.mock.calls).toEqual([[delivery],[delivery]]);
+  expect(provider.read).toHaveBeenCalledTimes(2);
+});

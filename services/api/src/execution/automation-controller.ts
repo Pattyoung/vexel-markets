@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, Query } from "@nestjs/common";
 import { IsIn, IsISO8601, IsOptional, IsUUID, Matches } from "class-validator";
 import { Roles } from "../auth";
 import { Context, type ApiContext } from "../context";
@@ -58,4 +58,12 @@ export class TradeAutomationController {
 export class TradeAutomationOperations {
   constructor(private readonly automation:TradeAutomation) {}
   @Get() history() { return this.automation.history(); }
+
+  @Get("events/:stream/:subject")
+  eventHistory(@Param("stream") stream:string,@Param("subject",uuid) subject:string,@Query("after") after="0") {
+    if ((stream!=="market" && stream!=="account") || !/^\d{1,19}$/.test(after) || BigInt(after)>9223372036854775807n) {
+      throw new BadRequestException("Invalid event stream or sequence");
+    }
+    return this.automation.eventHistory(stream,subject,after);
+  }
 }

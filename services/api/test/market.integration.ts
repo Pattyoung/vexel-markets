@@ -119,7 +119,7 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
     const referenceAsk = moved ? "100.21" : n>=7 ? "100.16" : "100.06";
     return market.ingest({
     provider: "sourced-replay", symbol, dataset: "synthetic-test-fixture", epoch, raw: { n, bid: referenceBid, ask: referenceAsk },
-    sourceAt: new Date(start + n).toISOString(), receivedAt: now, replayAt: now + offset,
+    sourceAt: new Date(start + n*10).toISOString(), receivedAt: now, replayAt: now + offset,
     bid: referenceBid, ask: referenceAsk,
     });
   };
@@ -346,10 +346,22 @@ test("publishes validated quotes, archives evidence and blocks stale and disconn
   await call(`/accounts/${automationAccount}/deposits`,token,{currency:"USD",amount:"10"},randomUUID());
   const automaticPath=`/accounts/${automationAccount}/automation`;
   const autoOrder=await call(automaticPath,token,{...terms,limit:"100.16"},randomUUID());
-  await Promise.all([automation.activate(autoOrder.body.id),automation.activate(autoOrder.body.id)]);
+  await ingest(7.1);
+  await Promise.all([automation.run(),automation.run()]);
+  for (let attempt=0;attempt<20;attempt++) {
+    const status=(await call(automaticPath,token)).body.instructions.find((entry:{id:string})=>entry.id===autoOrder.body.id)?.status;
+    if (status==="filled") break;
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
   expect((await call(automaticPath,token)).body.instructions).toContainEqual(expect.objectContaining({id:autoOrder.body.id,status:"filled"}));
   expect((await db.pool.query(`SELECT count(*)::int AS count FROM vexel.order_decisions WHERE request_key=$1`,
     ["instruction:"+autoOrder.body.id])).rows[0].count).toBe(1);
+  expect((await db.pool.query(`SELECT r.outcome FROM vexel.execution_event_receipts r
+    JOIN vexel.execution_events e USING(stream,subject,sequence)
+    JOIN vexel.execution_fills f ON f.quote_id=e.source_id
+    JOIN vexel.order_decisions o ON o.id=f.order_id
+    WHERE r.target=$1 AND o.request_key=$2`,[autoOrder.body.id,"instruction:"+autoOrder.body.id])).rows)
+    .toEqual([{outcome:"limit_crossed"}]);
   const second = await call(path,token,open,randomUUID());
   const expiredId = second.body.requote.id;
   const withdrawn = await call(`/accounts/${account}/withdrawals`,token,{ currency:"USD",amount:"1" },randomUUID());

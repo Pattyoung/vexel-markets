@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { ApiContext } from "../context";
 import { effectiveAuthority } from "../execution/authority";
@@ -99,20 +99,23 @@ export class MarketStore {
       const output = head ? price(head, head.state, delivery, now) : undefined;
       const reference = randomUUID();
       const original = sourceTime(delivery.sourceAt);
-      await client.query(`INSERT INTO vexel.reference_ticks
-        (id,provider,dataset,epoch,instrument_id,raw,source_at,received_at,replay_at,normalized,disposition)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [
+      const deliveryKey=createHash("sha256").update(JSON.stringify([delivery.provider,delivery.dataset,delivery.epoch,delivery.symbol,
+        delivery.sourceAt,delivery.sourceSequence,delivery.receivedAt,delivery.replayAt,delivery.bid,delivery.ask])).digest("hex");
+      const archived=await client.query(`INSERT INTO vexel.reference_ticks
+        (id,provider,dataset,epoch,instrument_id,raw,source_at,received_at,replay_at,normalized,disposition,delivery_key,source_sequence)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT(delivery_key) DO NOTHING`, [
         reference, delivery.provider, delivery.dataset, delivery.epoch, head?.instrument_id ?? null, JSON.stringify(delivery.raw ?? null),
         original === undefined ? null : new Date(original), validDate(delivery.receivedAt) ?? clock.now, live ? null : validDate(delivery.replayAt),
-        output?.normalized ?? null, output?.reason ?? "unmapped_symbol",
+        output?.normalized ?? null, output?.reason ?? "unmapped_symbol",deliveryKey,delivery.sourceSequence ?? null,
       ]);
-      if (!head || !output) return;
+      if (!archived.rowCount || !head || !output) return;
       if (output.quote && (!permission || (permission.derived_pricing && permission.effective_to.getTime()>now))) {
         const quote = randomUUID();
         const validUntil = Math.min(output.quote.validUntil,permission?.effective_to.getTime() ?? Infinity);
         await client.query(`INSERT INTO vexel.broker_quotes VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
         [quote, head.instrument_id, head.policy_id, reference, output.quote.bid, output.quote.ask, clock.now, new Date(validUntil)]);
         if (permission) await client.query("INSERT INTO vexel.live_quote_authority VALUES ($1,$2)",[quote,permission.entitlement_id]);
+        await client.query("SELECT vexel.append_execution_event('market',$1,'quote',$2)",[head.instrument_id,quote]);
         output.state.quoteId = quote;
         output.state.validUntil = validUntil;
       }
@@ -136,12 +139,19 @@ export class MarketStore {
 
   private async setHead(client: PoolClient, head: Head, state: FeedState, ref?: string) {
     await client.query("UPDATE vexel.market_heads SET state=$2 WHERE instrument_id=$1", [head.instrument_id, state]);
-    if (head.state.status !== state.status || head.state.reason !== state.reason) await this.incident(client, head.instrument_id, head.provider, state, ref);
+    if (head.state.status !== state.status || head.state.reason !== state.reason) {
+      const incident=await this.incident(client, head.instrument_id, head.provider, state, ref);
+      if (incident) {
+        await client.query("SELECT vexel.append_execution_event('market',$1,'market_state',$2)",[head.instrument_id,incident]);
+      }
+    }
   }
 
   private async incident(client: PoolClient, instrument: string, provider: string, state: FeedState, ref?: string) {
-    await client.query("INSERT INTO vexel.market_incidents (instrument_id,provider,state,reason,reference_id) VALUES ($1,$2,$3,$4,$5)",
-      [instrument, provider, state.status, state.reason, ref ?? null]);
+    const event=state.status==="unavailable" ? randomUUID() : null;
+    await client.query("INSERT INTO vexel.market_incidents (instrument_id,provider,state,reason,reference_id,event_id) VALUES ($1,$2,$3,$4,$5,$6)",
+      [instrument, provider, state.status, state.reason, ref ?? null,event]);
+    return event;
   }
 
   async liveSymbols() {

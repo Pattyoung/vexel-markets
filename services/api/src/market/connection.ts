@@ -9,6 +9,7 @@ export class ConnectionManager {
   private connected = false;
   private ended = false;
   private retryAt = 0;
+  private pending?: Delivery;
 
   constructor(private readonly provider: MarketDataProvider, private readonly sink: FeedSink,private readonly retryDelay=1000) {}
 
@@ -26,13 +27,18 @@ export class ConnectionManager {
       }
     }
     for (let i = 0; i < 100; i++) {
-      let record;
-      try { record = await this.provider.read(now); } catch (error) {
-        await this.disconnect(error, now);
-        return;
+      if (!this.pending) {
+        try {
+          const record=await this.provider.read(now);
+          if (!record) return;
+          this.pending={...record,provider:this.provider.id};
+        } catch (error) {
+          await this.disconnect(error, now);
+          return;
+        }
       }
-      if (!record) return;
-      await this.sink.ingest({ ...record, provider: this.provider.id });
+      await this.sink.ingest(this.pending);
+      this.pending=undefined;
     }
   }
 

@@ -9,6 +9,7 @@ import { effectiveAuthority, type Authority } from "./authority";
 import { entitledQuote, portfolio } from "./governed";
 import { triggerDecision, type InstructionKind, type TriggerTerms } from "./triggers";
 import { ExecutionWriter, type ExecutionRequest } from "./writer";
+import { ExecutionEvents, type ExecutionEvent } from "./events";
 
 type Command={
   instrumentId:string; kind:InstructionKind; side:"buy"|"sell"; lots?:string; positionId?:string;
@@ -44,11 +45,13 @@ export class TradeAutomation implements OnApplicationBootstrap, OnModuleDestroy 
   private timer?:ReturnType<typeof setInterval>;
   private pending?:Promise<void>;
   private cursor:string|null=null;
-  private riskCursor:string|null=null;
+  private readonly events:ExecutionEvents;
   private lastSuccess:Date|null=null;
   private failures=0;
 
-  constructor(private readonly db:Database,private readonly market:MarketStore,private readonly writer:ExecutionWriter) {}
+  constructor(private readonly db:Database,private readonly market:MarketStore,private readonly writer:ExecutionWriter) {
+    this.events=new ExecutionEvents(db);
+  }
 
   onApplicationBootstrap() {
     const tick=()=>{
@@ -56,32 +59,51 @@ export class TradeAutomation implements OnApplicationBootstrap, OnModuleDestroy 
       this.pending=this.run().catch(()=>{this.failures++;this.logger.error("Trade automation scan failed");})
         .finally(()=>{this.pending=undefined;});
     };
-    this.timer=setInterval(tick,1000);
+    this.timer=setInterval(tick,250);
     this.timer.unref();
   }
 
   async onModuleDestroy() { clearInterval(this.timer); await this.pending; }
 
   async run() {
+    await this.events.drain("trade-automation",event=>this.processEvent(event));
     const {rows}=await this.db.pool.query<{id:string}>(`SELECT id FROM vexel.current_trade_instructions
-      WHERE status IN ('working','armed') AND ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT 50`,[this.cursor]);
+      WHERE status IN ('working','armed') AND (terms->>'expiresAt')::timestamptz<=clock_timestamp()
+        AND ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT 50`,[this.cursor]);
     for (const row of rows) {
-      try { await this.activate(row.id); }
+      try { await this.activate(row.id,undefined,true); }
       catch (error) { await this.recordFailure("instruction",row.id,error); }
     }
     this.cursor=rows.length===50 ? rows[49].id : null;
-    const risk=await this.db.pool.query<{account_id:string}>(`SELECT account_id FROM (
-      SELECT account_id FROM vexel.execution_positions WHERE remaining_lots<>0
-      UNION
-      SELECT account_id FROM (SELECT DISTINCT ON (account_id) account_id,status
-        FROM vexel.automated_risk_events ORDER BY account_id,id DESC) latest WHERE status<>'healthy'
-      ) pending WHERE ($1::uuid IS NULL OR account_id>$1) ORDER BY account_id LIMIT 50`,[this.riskCursor]);
-    for (const row of risk.rows) {
-      try { await this.monitorRisk(row.account_id); }
-      catch (error) { await this.recordFailure("risk",row.account_id,error); }
-    }
-    this.riskCursor=risk.rows.length===50 ? risk.rows[49].account_id : null;
     this.lastSuccess=new Date();
+  }
+
+  private async processEvent(event:ExecutionEvent) {
+    if (event.stream==="account") {
+      await this.monitorRisk(event.subject,event);
+      return;
+    }
+    if (event.kind==="quote") {
+      const {rows}=await this.db.pool.query<{id:string}>(`SELECT i.id FROM vexel.current_trade_instructions i
+        JOIN vexel.execution_events e ON e.stream='market' AND e.subject=i.instrument_id AND e.sequence=$2
+        WHERE i.instrument_id=$1 AND i.status IN ('working','armed') AND i.occurred_at<=e.created_at ORDER BY i.id`,
+      [event.subject,event.sequence]);
+      for (const row of rows) await this.activate(row.id,event);
+    }
+    const {rows}=await this.db.pool.query<{account_id:string}>(`SELECT DISTINCT account_id
+      FROM vexel.execution_positions WHERE instrument_id=$1 AND remaining_lots<>0 ORDER BY account_id`,[event.subject]);
+    for (const row of rows) await this.monitorRisk(row.account_id,event);
+  }
+
+  private async consume<T>(event:ExecutionEvent|undefined,target:string,work:(client:PoolClient)=>Promise<T>) {
+    return this.db.transaction(async client=>{
+      if (!event) return work(client);
+      await this.events.once(client,"trade-automation",event,target,async()=>{
+        const result=await work(client);
+        return typeof result==="string" ? result : result && typeof result==="object" && "reason" in result
+          ? String(result.reason) : "evaluated";
+      });
+    });
   }
 
   private async recordFailure(type:"instruction"|"risk",id:string,error:unknown) {
@@ -204,17 +226,20 @@ export class TradeAutomation implements OnApplicationBootstrap, OnModuleDestroy 
       i.execution_policy_id===a.execution.id && i.risk_policy_id===a.risk.id;
   }
 
-  async activate(id:string) {
-    return this.db.transaction(async client=>{
+  async activate(id:string,event?:ExecutionEvent,expiryOnly=false) {
+    return this.consume(event,id,async client=>{
       const {rows:[anchor]}=await client.query<Instruction>("SELECT * FROM vexel.trade_instructions WHERE id=$1",[id]);
       if (!anchor) return;
       const account=await this.lockAccount(client,anchor.account_id,anchor.actor_id);
-      const {rows:[i]}=await client.query<Instruction>("SELECT * FROM vexel.current_trade_instructions WHERE id=$1",[id]);
-      if (!active(i.status)) return;
+      const {rows:[i]}=await client.query<Instruction>(`SELECT * FROM vexel.current_trade_instructions i WHERE id=$1
+        AND ($2::bigint IS NULL OR i.occurred_at<=(SELECT e.created_at FROM vexel.execution_events e
+          WHERE e.stream='market' AND e.subject=i.instrument_id AND e.sequence=$2))`,[id,event?.sequence ?? null]);
+      if (!i || !active(i.status)) return "instruction_inactive";
       const correlation=randomUUID();
       const {rows:[clock]}=await client.query<{now:Date}>("SELECT clock_timestamp() AS now");
       const record=(status:string,reason:string,quote?:string,order?:string)=>this.event(client,id,i.actor_id,status,reason,i.terms,correlation,quote,order);
       if (i.terms.expiresAt && Date.parse(i.terms.expiresAt)<=clock.now.getTime()) return record("expired","time_in_force");
+      if (expiryOnly) return;
       if (!account.eligible) return record("rejected","account_restricted");
       await lockMarket(client,i.account_id,i.instrument_id);
       const a=await effectiveAuthority(client,i.instrument_id);
@@ -222,8 +247,16 @@ export class TradeAutomation implements OnApplicationBootstrap, OnModuleDestroy 
       if (!this.sameAuthority(i,a)) return record("rejected","authority_superseded");
       const rules=settings(a);
       if (!rules) return;
-      const quote=await this.market.lockUsableQuote(client,i.instrument_id);
-      if (!quote || quote.id===i.quote_id || !await entitledQuote(client,i.instrument_id,quote.id,a)) return;
+      const quote=await this.market.lockUsableQuote(client,i.instrument_id,event?.source_id);
+      if (!quote || !await entitledQuote(client,i.instrument_id,quote.id,a)) {
+        if (!event) return "execution_quote_unavailable";
+        const {rows:[observed]}=await client.query(`SELECT q.bid::text,q.ask::text FROM vexel.broker_quotes q
+          JOIN vexel.reference_ticks r ON r.id=q.reference_id WHERE q.id=$1 AND q.instrument_id=$2 AND r.provider='sourced-replay'`,
+        [event.source_id,i.instrument_id]);
+        const decision=observed && triggerDecision(i.kind,i.side,i.status,i.terms,i.side==="buy" ? observed.ask : observed.bid,rules.cap);
+        return decision && decision.action!=="mark" ? "crossing_without_executable_quote:"+decision.reason : "execution_quote_unavailable";
+      }
+      if (quote.id===i.quote_id) return "already_evaluated";
       let lots=i.terms.lots ?? i.lots;
       if (i.position_id) {
         const {rows:[position]}=await client.query(`SELECT abs(remaining_lots)::text AS lots FROM vexel.execution_positions
@@ -233,7 +266,7 @@ export class TradeAutomation implements OnApplicationBootstrap, OnModuleDestroy 
       }
       const mark=i.side==="buy" ? quote.ask : quote.bid;
       const decision=triggerDecision(i.kind,i.side,i.status,i.terms,mark,rules.cap);
-      if (!decision) return;
+      if (!decision) return "no_trigger";
       if (decision.action==="mark") {
         i.terms.watermark=mark;
         return record("working",decision.reason,quote.id);
@@ -268,8 +301,8 @@ export class TradeAutomation implements OnApplicationBootstrap, OnModuleDestroy 
     return {id,filled:Boolean(valid),reason};
   }
 
-  async monitorRisk(accountId:string) {
-    return this.db.transaction(async client=>{
+  async monitorRisk(accountId:string,event?:ExecutionEvent) {
+    return this.consume(event,accountId,async client=>{
       const {rows:[owner]}=await client.query(`SELECT c.user_id FROM vexel.trading_accounts a JOIN vexel.customers c ON c.id=a.customer_id
         WHERE a.id=$1`,[accountId]);
       if (!owner) return;
@@ -292,6 +325,9 @@ export class TradeAutomation implements OnApplicationBootstrap, OnModuleDestroy 
         return;
       }
       await lockMarket(client,accountId,positions[0].instrument_id);
+      if (event?.kind==="quote" && !await this.market.lockUsableQuote(client,event.subject,event.source_id)) {
+        return "valuation_quote_unavailable";
+      }
       const a=await effectiveAuthority(client,positions[0].instrument_id);
       if (!a) return;
       const terms=a.risk.terms;
@@ -315,7 +351,8 @@ export class TradeAutomation implements OnApplicationBootstrap, OnModuleDestroy 
       const correlation=randomUUID();
       let order:string|undefined;
       let reason:string|undefined;
-      if (level.status==="stop_out" && (prior?.status!=="stop_out" || !prior.order_id || await this.priorFilled(client,prior.order_id))) {
+      if (event?.kind!=="market_state" && level.status==="stop_out"
+        && (prior?.status!=="stop_out" || !prior.order_id || await this.priorFilled(client,prior.order_id))) {
         const priority=terms.liquidationPriority ?? "highest_margin";
         if (priority!=="highest_margin" && priority!=="oldest_first") return;
         const position=priority==="oldest_first"
@@ -351,6 +388,16 @@ export class TradeAutomation implements OnApplicationBootstrap, OnModuleDestroy 
     return Boolean((await client.query("SELECT 1 FROM vexel.execution_fills WHERE order_id=$1",[id])).rowCount);
   }
 
+  async eventHistory(stream:"market"|"account",subject:string,after:string) {
+    const {rows:events}=await this.db.pool.query(`SELECT e.*,coalesce(jsonb_agg(jsonb_build_object('target',r.target,'outcome',r.outcome)
+        ORDER BY r.target) FILTER(WHERE r.target IS NOT NULL),'[]'::jsonb) AS outcomes
+      FROM (SELECT * FROM vexel.execution_events WHERE stream=$1 AND subject=$2 AND sequence>$3
+        ORDER BY sequence LIMIT 100) e
+      LEFT JOIN vexel.execution_event_receipts r USING(stream,subject,sequence)
+      GROUP BY e.stream,e.subject,e.sequence,e.source_id,e.kind,e.created_at ORDER BY e.sequence`,[stream,subject,after]);
+    return {mode:"demo",events};
+  }
+
   async history(actor?:string,account?:string) {
     const {rows:instructions}=await this.db.pool.query(`SELECT id,account_id,instrument_id,position_id,kind,side,coalesce(terms->>'lots',lots::text) AS lots,
       sequence,status,reason,terms,order_id FROM vexel.current_trade_instructions
@@ -362,6 +409,7 @@ export class TradeAutomation implements OnApplicationBootstrap, OnModuleDestroy 
       ORDER BY e.id DESC LIMIT 100`,[actor ?? null,account ?? null]);
     const failures=!actor ? (await this.db.pool.query(`SELECT work_type,work_id,error_code,occurred_at
       FROM vexel.automation_worker_failures ORDER BY id DESC LIMIT 100`)).rows : undefined;
-    return {mode:"demo",instructions,events,risk,...(!actor ? {failures,worker:{lastSuccess:this.lastSuccess,failures:this.failures}} : {})};
+    return {mode:"demo",instructions,events,risk,...(!actor ? {failures,queue:await this.events.status(),
+      worker:{lastSuccess:this.lastSuccess,failures:this.failures}} : {})};
   }
 }

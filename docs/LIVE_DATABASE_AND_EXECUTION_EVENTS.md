@@ -1,0 +1,23 @@
+# Live database boundary and durable execution events
+
+## Event processing
+
+Demo migration 020 adds an outbox for broker quotes, unavailable feed transitions, fills, cash operations and financing. Pricing writes reference evidence, the broker quote, quote authority where applicable and its event in one transaction. The quote ID links each event to the immutable quote, reference observation, approved spread policy and provenance. Market incident events reference an incident UUID. Fills, cash and financing enqueue account events in their own writer transactions. Each instrument or account stream allocates a contiguous sequence under a PostgreSQL row lock. Rollbacks leave neither an event nor a consumed sequence. Migration 021 records the original source sequence when available and deduplicates identical deliveries. The connection manager holds an uncommitted delivery for retry while its process remains running.
+
+Automation drains persisted streams by consumer and subject. A transaction-scoped advisory lock elects one consumer instance per stream. Each instruction or account has a receipt committed with its decision and any resulting fill. The stream checkpoint advances after processing. A crash after a receipt commits can repeat delivery without repeating the effect. A missing next sequence holds that stream and produces a visible exception. The expiry scan cannot fill orders.
+
+Instructions are evaluated against the quote named in the event. A historical crossing can leave evidence, but only a currently executable, entitled quote can produce a fill. Historical events cannot arm instructions, adjust a trailing watermark or trigger a fill. Risk evaluates the current governed portfolio on market and account events and applies existing approved policy. Market suspension events can record valuation exceptions. Archived observations do not provide a substitute execution price. Current validated books, price rules and account locks still govern execution.
+
+Operations shows head sequence, checkpoint, oldest pending time and processing failures. Authorized staff can read up to 100 events after a recorded sequence through `GET /v1/admin/trade-automation/events/:stream/:subject?after=0`. This read has no trading effect. Lag and load targets still require representative multi-instrument tests. There is no broker replay guarantee for observations the upstream provider did not deliver.
+
+## Separate live database
+
+Provision the dedicated PostgreSQL instance with `infra/provision-live.sql` using the infrastructure administrator. The script creates the named database and scoped roles. An existing database causes the creation step to fail so an operator must verify ownership before reusing it. Issue independent login credentials through the hosting secret manager, keep migration credentials out of the service, and restrict network access to the respective workloads.
+
+1. Build the API and run `pnpm --filter @vexel/api migrate:live` with `LIVE_MIGRATION_DATABASE_URL` and `LIVE_DATABASE_NAME`. Provisioning rejects a nonempty initial database and any database with the demo schema. Record the returned database ID in the live deployment configuration.
+2. As the schema owner, grant `USAGE ON SCHEMA vexel_live` and `SELECT ON vexel_live.environment` to `vexel_live_runtime`. The runtime requires a nonprivileged login and rejects a role with create or marker write access.
+3. Deploy `infra/Dockerfile.api` using target `live-health` with an internal health listener. Supply `TRADING_MODE=live`, `LIVE_DATABASE_URL`, `LIVE_DATABASE_NAME`, and `LIVE_DATABASE_ID`. The live target contains the health entry point and migration tools. It has no demo endpoints or replay path. Keep the health endpoint on the private operations network. A running service reports an explicitly blocked release state.
+
+Back up the live database with separate credentials and encrypted storage. Use a scoped dump or the hosting platform's backup procedure, preserve the environment ID, and restore to a separate isolated instance under the original database name. Verify the environment marker, runtime grants, migration checksums and absence of demo schema before deploying a health listener against the restored instance. Establish and drill production RPO/RTO and point-in-time restore before release.
+
+The live schema currently contains only identity and migration history. It keeps production release fail-closed while the independent order API, real accounts and books, live risk and pricing authority, settlement, crypto controls and source-based reconciliation are built and verified. The demo accounting and manual withdrawal approval workflows remain in their existing service and database.

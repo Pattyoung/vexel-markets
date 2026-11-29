@@ -1,0 +1,205 @@
+import { randomUUID } from "node:crypto";
+import type { IncomingMessage,Server,ServerResponse } from "node:http";
+import type { Pool } from "pg";
+import { WebSocket,WebSocketServer } from "ws";
+import { CustomerAuth } from "./customer-auth";
+import { ReferenceMarket } from "./reference-market";
+
+const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+type Body=Record<string,unknown>;
+const field=(body:Body,key:string)=>typeof body[key]==="string" ? body[key] as string : "";
+function reply(response:ServerResponse,status:number,value:unknown){
+  response.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"});
+  response.end(JSON.stringify(value));
+}
+
+async function read(request:IncomingMessage):Promise<Body>{
+  const payload:Buffer[]=[];
+  let bytes=0;
+  for await (const chunk of request) {
+    const buffer=Buffer.from(chunk);
+    bytes+=buffer.length;
+    if (bytes>8192) throw new Error("Invalid request body");
+    payload.push(buffer);
+  }
+  const value=JSON.parse(Buffer.concat(payload).toString("utf8"));
+  if (!value || typeof value!=="object" || Array.isArray(value)) throw new Error("Invalid request body");
+  return value;
+}
+
+export class LiveCustomerApi {
+  private readonly sockets=new WebSocketServer({noServer:true,maxPayload:2048});
+  constructor(private readonly pool:Pool,private readonly auth:CustomerAuth,private readonly market:ReferenceMarket){}
+
+  async handle(request:IncomingMessage,response:ServerResponse) {
+    const path=(request.url ?? "").split("?")[0];
+    if (!path.startsWith("/v1/live/")) return false;
+    const correlation=randomUUID();
+    response.setHeader("X-Correlation-Id",correlation);
+    const access=request.headers.authorization?.match(/^Bearer (\S+)$/)?.[1] ?? "";
+    try {
+      if (path.startsWith("/v1/live/auth/") && request.method==="POST") {
+        if (!await this.auth.allow("auth-ip:"+(request.socket.remoteAddress ?? "unavailable"),100)) {
+          reply(response,429,{status:"rate_limited"});return true;
+        }
+        let body:Body;
+        try { body=await read(request); } catch { reply(response,400,{status:"invalid_body"});return true; }
+        const email=field(body,"email"), password=field(body,"password");
+        const action=path.split("/").at(-1);
+        if (action==="login" || action==="refresh") {
+          const session=action==="login" ? await this.auth.login(email,password,correlation,field(body,"otp")) :
+            await this.auth.rotate(field(body,"refreshToken"),correlation);
+          reply(response,session ? 200 : 401,session ?? {status:"authentication_failed"});return true;
+        }
+        if (action==="logout") {
+          await this.auth.logout(access,correlation);reply(response,200,{status:"logged_out"});return true;
+        }
+        if (action==="verify" || action==="reset-confirm") {
+          const ok=await this.auth.confirm(field(body,"token"),action==="verify" ? "verify" : "reset",password,correlation);
+          reply(response,ok ? 200 : 400,{status:ok ? "confirmed" : "invalid_challenge"});return true;
+        }
+        if (action==="register" || action==="reset") {
+          const status=action==="register" ? await this.auth.register(email,password,correlation) : await this.auth.reset(email,correlation);
+          reply(response,status==="accepted" ? 202 : status==="rate_limited" ? 429 : status==="delivery_unavailable" ? 503 : 400,{status});return true;
+        }
+        reply(response,404,{status:"not_found"});return true;
+      }
+      const actor=await this.auth.principal(access);
+      if (!actor) { reply(response,401,{status:"authentication_required"});return true; }
+      const [,permission]=path.match(/^\/v1\/live\/operations\/reference\/([^/]+)\/retire$/) ?? [];
+      if (permission && request.method==="POST") {
+        if (actor.role!=="policy_activator") { reply(response,403,{status:"forbidden"});return true; }
+        let reason:string;
+        try { reason=field(await read(request),"reason").trim(); } catch { reason=""; }
+        if (!uuid.test(permission) || !reason || reason.length>500) { reply(response,400,{status:"invalid_request"});return true; }
+        const {rows:[change]}=await this.pool.query("SELECT vexel_live.retire_reference($1,$2,$3,$4) AS retired",
+          [permission,actor.id,reason,correlation]);
+        reply(response,change.retired ? 200 : 409,{status:change.retired ? "retired" : "unavailable"});return true;
+      }
+      if (path==="/v1/live/operations/market" && request.method==="GET") {
+        if (actor.role!=="operations" && actor.role!=="dealing") { reply(response,403,{status:"forbidden"});return true; }
+        await this.auth.accessEvent(actor,"provider_monitor_read",correlation);
+        reply(response,200,{environment:"live",providers:await this.market.monitor(),webSocketConnections:this.sockets.clients.size});return true;
+      }
+      if (actor.role!=="customer") { reply(response,403,{status:"forbidden"});return true; }
+      if (request.method==="POST" && ["/v1/live/security/mfa/setup","/v1/live/security/mfa/confirm"].includes(path)) {
+        let body:Body;
+        try { body=await read(request); } catch { reply(response,400,{status:"invalid_body"});return true; }
+        if (path.endsWith("/setup")) {
+          const enrollment=await this.auth.mfaEnrollment(actor,field(body,"password"),correlation);
+          reply(response,enrollment ? 200 : 400,enrollment ?? {status:"enrollment_unavailable"});return true;
+        }
+        const ok=await this.auth.confirmMfa(actor,field(body,"otp"),correlation);
+        reply(response,ok ? 200 : 400,{status:ok ? "confirmed" : "invalid_challenge"});return true;
+      }
+      if (path==="/v1/live/profile" && request.method==="GET") {
+        const {rows:[profile]}=await this.pool.query("SELECT email,verified FROM vexel_live.credentials WHERE identity_id=$1",[actor.id]);
+        reply(response,200,{environment:"live",profile:{id:actor.id,...profile}});return true;
+      }
+      if (path==="/v1/live/accounts" && request.method==="GET") {
+        reply(response,200,{environment:"live",accounts:await this.accounts(actor.id)});return true;
+      }
+      if (path==="/v1/live/instruments" && request.method==="GET") {
+        reply(response,200,{environment:"live",instruments:await this.market.catalog()});return true;
+      }
+      const [,account,resource]=path.match(/^\/v1\/live\/accounts\/([^/]+)\/(positions|history|orders|transactions|requotes|close)$/) ?? [];
+      if (!account || !uuid.test(account)) { reply(response,404,{status:"not_found"});return true; }
+      const allowed=await this.pool.query("SELECT 1 FROM vexel_live.accounts WHERE id=$1 AND customer_id=$2",[account,actor.id]);
+      if (!allowed.rowCount) {
+        await this.auth.accessEvent(actor,"account_access_denied",correlation);
+        reply(response,404,{status:"not_found"});return true;
+      }
+      if (request.method==="POST" && ["orders","requotes","close"].includes(resource)) {
+        await this.auth.accessEvent(actor,"trading_request_release_blocked",correlation);
+        reply(response,409,{status:"live_release_blocked"});return true;
+      }
+      if (request.method!=="GET") { reply(response,405,{status:"method_not_allowed"});return true; }
+      const statements:Record<string,string>={
+        positions:"SELECT position_id,instrument_id,remaining::text,margin::text FROM vexel_live.positions WHERE account_id=$1 AND remaining<>0 LIMIT 100",
+        history:`SELECT f.position_id,o.instrument_id,f.price::text,f.delta::text,f.pnl::text,f.commission::text,f.executed_at
+          FROM vexel_live.fills f JOIN vexel_live.orders o ON o.id=f.order_id WHERE o.account_id=$1 ORDER BY f.executed_at DESC LIMIT 100`,
+        orders:`SELECT id,instrument_id,decision,reason,created_at FROM vexel_live.orders WHERE account_id=$1 ORDER BY created_at DESC LIMIT 100`,
+        transactions:`SELECT event_id,kind,amount::text,currency,created_at FROM vexel_live.journals
+          WHERE account_id=$1 AND book='customer' ORDER BY id DESC LIMIT 100`,
+        requotes:`SELECT q.id,q.quote_id,q.price::text,q.expires_at,r.decision FROM vexel_live.requote_offers q
+          JOIN vexel_live.orders o ON o.id=q.original_order_id LEFT JOIN vexel_live.requote_resolutions r ON r.offer_id=q.id
+          WHERE o.account_id=$1 ORDER BY q.offered_at DESC LIMIT 100`,
+      };
+      if (!statements[resource]) { reply(response,404,{status:"not_found"});return true; }
+      await this.auth.accessEvent(actor,"account_records_read",correlation);
+      reply(response,200,{environment:"live",rows:(await this.pool.query(statements[resource],[account])).rows});
+    } catch {
+      reply(response,503,{status:"unavailable"});
+    }
+    return true;
+  }
+
+  private async accounts(customer:string) {
+    return (await this.pool.query(`SELECT a.account_id,a.currency,a.eligible,a.decision,b.balance::text,
+      m.used_margin::text,CASE WHEN m.open_positions=0 THEN b.balance::text END AS equity,
+      CASE WHEN m.open_positions=0 THEN b.balance::text END AS free_margin,'blocked' AS trading
+      FROM vexel_live.current_account_eligibility a JOIN vexel_live.balances b USING(account_id)
+      CROSS JOIN LATERAL (SELECT coalesce(sum(p.margin),0) AS used_margin,count(*) AS open_positions FROM vexel_live.positions p
+        WHERE p.account_id=a.account_id AND p.remaining<>0) m
+      WHERE a.customer_id=$1 ORDER BY a.account_id LIMIT 100`,[customer])).rows;
+  }
+
+  attach(server:Server,origins:string[]) {
+    server.on("upgrade",(request,socket,head)=>{
+      if (request.url!=="/v1/live/stream" || !request.headers.origin || !origins.includes(request.headers.origin)
+        || this.sockets.clients.size>=100) { socket.destroy();return; }
+      this.sockets.handleUpgrade(request,socket,head,ws=>this.subscribe(ws));
+    });
+  }
+
+  private subscribe(ws:WebSocket) {
+    let token="";
+    let accountId="";
+    let active=false;
+    let last="";
+    const deadline=setTimeout(()=>{if (!token) ws.close(1008,"Authentication required");},5000);
+    const publish=async()=>{
+      if (!token || active || ws.readyState!==WebSocket.OPEN) return;
+      active=true;
+      try {
+        const actor=await this.auth.principal(token);
+        if (actor?.role!=="customer") { ws.close(1008,"Authentication required");return; }
+        const accounts=await this.accounts(actor.id);
+        if (accountId && !accounts.some(row=>row.account_id===accountId)) {
+          await this.auth.accessEvent(actor,"subscription_account_denied",randomUUID());
+          ws.close(1008,"Account unavailable");return;
+        }
+        const account=accountId ? (await this.pool.query(`SELECT
+          (SELECT coalesce(jsonb_agg(x),'[]') FROM (SELECT position_id,instrument_id,remaining::text,margin::text
+            FROM vexel_live.positions WHERE account_id=$1 AND remaining<>0 ORDER BY position_id LIMIT 100) x) AS positions,
+          (SELECT coalesce(jsonb_agg(x),'[]') FROM (SELECT id,decision,reason,created_at FROM vexel_live.orders
+            WHERE account_id=$1 ORDER BY created_at DESC LIMIT 100) x) AS orders,
+          (SELECT coalesce(jsonb_agg(x),'[]') FROM (SELECT q.id,q.quote_id,q.price::text,q.expires_at,r.decision
+            FROM vexel_live.requote_offers q JOIN vexel_live.orders o ON o.id=q.original_order_id
+            LEFT JOIN vexel_live.requote_resolutions r ON r.offer_id=q.id
+            WHERE o.account_id=$1 ORDER BY q.offered_at DESC LIMIT 100) x) AS requotes`,[accountId])).rows[0] : undefined;
+        const snapshots=JSON.stringify({type:"snapshot",environment:"live",instruments:await this.market.catalog(),accounts,
+          ...(account ? {accountId,...account} : {})});
+        if (ws.bufferedAmount>128*1024) ws.close(1013,"Consumer too slow");
+        else if (snapshots!==last && ws.readyState===WebSocket.OPEN) { ws.send(snapshots);last=snapshots; }
+      } catch { ws.close(1011,"Snapshot unavailable"); } finally { active=false; }
+    };
+    ws.once("message",data=>{
+      try {
+        const input=JSON.parse(data.toString());
+        if (typeof input.accessToken!=="string" || !input.accessToken) { ws.close(1008,"Authentication required");return; }
+        if (input.accountId!==undefined && (typeof input.accountId!=="string" || !uuid.test(input.accountId))) {
+          ws.close(1008,"Invalid account");return;
+        }
+        accountId=input.accountId ?? "";
+        token=input.accessToken;
+        void publish();
+      } catch { ws.close(1008,"Authentication required"); }
+    });
+    ws.on("error",()=>ws.terminate());
+    const timer=setInterval(()=>void publish(),1000);
+    ws.once("close",()=>{clearInterval(timer);clearTimeout(deadline);});
+  }
+
+  close(){ for (const socket of this.sockets.clients) socket.terminate(); this.sockets.close(); }
+}

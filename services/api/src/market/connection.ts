@@ -46,7 +46,9 @@ export class ConnectionManager {
     this.connected = false;
     this.retryAt = now + this.retryDelay;
     const ended = error instanceof ReplayEnded;
-    await this.sink.guard(this.provider.id, ended ? "replay_ended" : "feed_disconnected");
+    const reason=error instanceof Error && error.message==="Order book integrity failed" ? "book_integrity_failed" :
+      error instanceof Error && error.message==="Book requires a fresh snapshot" ? "book_snapshot_required" : "feed_disconnected";
+    await this.sink.guard(this.provider.id, ended ? "replay_ended" : reason);
     this.ended = ended;
     await this.provider.close();
   }

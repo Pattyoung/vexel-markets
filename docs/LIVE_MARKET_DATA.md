@@ -20,6 +20,24 @@ Official references
 
 ## Implementation and release controls
 
+### Zero-budget rights check for the isolated API
+
+| Source | Public technical access | Internal development | Customer display | Derived pricing | Commercial CFD execution |
+| --- | --- | --- | --- | --- | --- |
+| Kraken Spot WebSocket v2 | Public book and trades | Vexel grant unverified | Unverified | Unverified | Unverified |
+| OANDA v20 FX stream | Account and token required | Internal use under the applicable account agreement | US API terms restrict third-party redistribution | Unverified for Vexel-derived prices | Unverified |
+| LME metals | Separate delayed and licensed real-time products | Limited internal terms apply to some datasets | Separate distribution licensing | Usage or non-display licensing, depending on purpose | Separate licensing for use as basis of contracts |
+| CME energies and equity-index futures | Public reference pages and separate feed products | Public pages do not grant software-development rights | License required for commercial distribution | CME terms restrict third-party derived distribution | Agreement and applicable CFD rights required |
+| Nasdaq equities and index products | Product-specific access and delays | Agreement-dependent | Product-specific licensing and delay labels | Product-specific licensing | Unverified for Vexel |
+
+- Kraken Spot v2 is the configured adapter. No Vexel market-data agreement was established. [Book documentation](https://docs.kraken.com/exchange/api-reference/spot-websocket-v2/book) · [Global terms](https://www.kraken.com/legal/global-terms)
+- OANDA describes real-time pricing for account holders. The US API agreement restricts third-party dissemination. [v20 access](https://developer.oanda.com/rest-live-v20/introduction/) · [OANDA Corporation API agreement](https://legal.oanda.com/oc/api_license_agreement_oc/en)
+- LME separates delayed transparency data, non-display use and contracting rights. [Transparency data](https://www.lme.com/Market-data/Accessing-market-data/Reference-and-transparency-data) · [Non-display licence](https://www.lme.com/market-data/market-data-licensing/non-display) · [Trading and clearing](https://www.lme.com/market-data/market-data-licensing/trading-and-clearing)
+- CME distinguishes public reference pages from contractual data access and CFD use. [Website terms](https://www.cmegroup.com/trading/market-data-explanation-disclaimer.html) · [Data onboarding](https://www.cmegroup.com/tools-information/webhelp/data-services-portal/Content/Onboarding-CME-Group-Cloud-Based%20Market%20Data%20APIs.html)
+- Nasdaq distinguishes derived and delayed usage and changed its global index data licensing options in 2026. [Equities and options policies](https://www.nasdaqtrader.com/content/AdministrationSupport/Policy/USEquitiesandOptionsDataPolicies.pdf) · [Global index data notice](https://www.nasdaqtrader.com/TraderNews.aspx?id=DN2026-5)
+
+The live reference worker uses reviewed internal-use mappings only. Customer snapshots apply the current display flags and freshness window independently. The broker may derive and archive indicative prices only when that right is approved. Commercial quote execution remains disabled. This phase ran deterministic adapter tests and did not start an unlicensed provider subscription.
+
 Kraken implements the existing MarketDataProvider contract. The adapter maintains the top ten levels per side from snapshots and ordered deltas, preserves exact decimal wire values, checks CRC32, deduplicates trades and suppresses regressed timestamps from pricing. The connection manager resubscribes after a disconnect or integrity failure. A heartbeat refreshes transport health only, and cannot refresh quote age. No automatic cross-venue failover is configured. Switching a provider requires a new approved mapping and recovery sequence, with no price mixing.
 
 Migration 018 links published live prices to the exact effective entitlement and archives source trade observations separately. The runtime connects only when KRAKEN_LIVE_FEED=enabled and the listed instrument has an approved, effective matching mapping, permission and agreement reference. Customer bid/ask requires LIVE_AUTHORIZED plus internalUse, customerDisplay, derivedPricing and commercialExecution. LIVE_INTERNAL_ONLY suppresses customer prices. LIVE_PERMISSION_PENDING blocks ingestion and display. DELAYED, HISTORICAL, UNAVAILABLE and SUSPENDED are classified separately. Replay stays historical and is available to existing demo execution only. Spread output uses the same versioned pricing engine. This application runtime and database fill guard isolate live quotes from the demo execution ledger.

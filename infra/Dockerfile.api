@@ -8,7 +8,8 @@ FROM node:22-bookworm-slim AS live-health
 WORKDIR /workspace
 COPY --from=build /workspace/node_modules /workspace/node_modules
 COPY --from=build /workspace/services/api/node_modules /workspace/services/api/node_modules
-COPY --from=build /workspace/services/api/dist/live/main.js /workspace/services/api/dist/live/identity.js /workspace/services/api/dist/live/provision.js /workspace/services/api/dist/live/
+COPY --from=build /workspace/services/api/dist/live/main.js /workspace/services/api/dist/live/identity.js /workspace/services/api/dist/live/provision.js /workspace/services/api/dist/live/customer-auth.js /workspace/services/api/dist/live/customer-http.js /workspace/services/api/dist/live/reference-market.js /workspace/services/api/dist/live/reference-runtime.js /workspace/services/api/dist/live/
+COPY --from=build /workspace/services/api/dist/market/connection.js /workspace/services/api/dist/market/provider.js /workspace/services/api/dist/market/pricing.js /workspace/services/api/dist/market/kraken.js /workspace/services/api/dist/market/
 COPY --from=build /workspace/services/api/dist/migration-runner.js /workspace/services/api/dist/migration-runner.js
 COPY --from=build /workspace/services/api/live-migrations /workspace/services/api/live-migrations
 ENV TRADING_MODE=live

@@ -64,7 +64,7 @@ type Decision = {
   quote?: { bid: string; ask: string; validUntil: number };
 };
 
-export function price(policy: Policy, previous: FeedState, tick: Observation, now: number): Decision {
+export function price(policy: Policy, previous: FeedState, tick: Observation, now: number, generateQuote=true): Decision {
   const reject = (reason: string) => ({ state: unavailable(reason, previous), reason });
   const source = sourceTime(tick.sourceAt);
   if (source === undefined || !Number.isSafeInteger(tick.replayAt) || !Number.isSafeInteger(tick.receivedAt) ||
@@ -86,6 +86,16 @@ export function price(policy: Policy, previous: FeedState, tick: Observation, no
     if (delta * 10000n > last * BigInt(policy.maxMoveBps)) return reject("abnormal_move");
   }
 
+  const uninterrupted = previous.epoch === tick.epoch && (previous.validUntil ?? 0) > now;
+  const count = uninterrupted ? Math.min(previous.count + 1, policy.recoveryTicks) : 1;
+  const ready = count >= policy.recoveryTicks;
+  const state: FeedState = {
+    status: ready ? "available" : "recovering", reason: ready ? "validated" : "validation_in_progress",
+    count, midpointSum: String(mid), epoch: tick.epoch, lastSourceAt: source, lastSourceSequence:tick.sourceSequence, validUntil,
+  };
+  const normalized={bid:decimal(bid),ask:decimal(ask)};
+  if (!generateQuote) return {state,reason:state.reason,normalized};
+
   const step = atoms(policy.tick);
   if (!step) return reject("invalid_policy");
   let ticks=BigInt(policy.spreadTicks);
@@ -100,15 +110,8 @@ export function price(policy: Policy, previous: FeedState, tick: Observation, no
   const brokerAsk = brokerBid + width;
   if (!brokerBid || brokerAsk >= 1_000_000_000_000n * scale) return reject("invalid_broker_price");
 
-  const uninterrupted = previous.epoch === tick.epoch && (previous.validUntil ?? 0) > now;
-  const count = uninterrupted ? Math.min(previous.count + 1, policy.recoveryTicks) : 1;
-  const ready = count >= policy.recoveryTicks;
-  const state: FeedState = {
-    status: ready ? "available" : "recovering", reason: ready ? "validated" : "validation_in_progress",
-    count, midpointSum: String(mid), epoch: tick.epoch, lastSourceAt: source, lastSourceSequence:tick.sourceSequence, validUntil,
-  };
   return {
-    state, reason: state.reason, normalized: { bid: decimal(bid), ask: decimal(ask) },
+    state, reason: state.reason, normalized,
     quote: ready ? { bid: decimal(brokerBid), ask: decimal(brokerAsk), validUntil } : undefined,
   };
 }

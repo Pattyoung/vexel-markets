@@ -65,15 +65,20 @@ try {
     url = `postgresql://postgres:${password}@127.0.0.1:${port}/postgres`;
   }
 
-  const child = spawn(process.execPath, ["node_modules/jest/bin/jest.js", "--runInBand", "--config", "jest.config.cjs", "--testMatch", "**/*.integration.ts"], {
-    env: { ...process.env, DATABASE_URL: url, TRADING_MODE: "demo", DEMO_INVITATION_CODE: randomBytes(32).toString("hex") },
+  const browser=process.argv.includes("--browser");
+  const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"../../..");
+  const child = spawn(process.execPath, browser ? ["node_modules/@playwright/test/cli.js","test",
+    ...process.argv.slice(process.argv.indexOf("--browser")+1)] :
+    ["node_modules/jest/bin/jest.js", "--runInBand", "--config", "jest.config.cjs", "--testMatch", "**/*.integration.ts"], {
+    cwd:browser ? root : undefined,
+    env: { ...process.env, DATABASE_URL: url, STAGING_E2E_DATABASE_URL:url, TRADING_MODE: "demo", DEMO_INVITATION_CODE: randomBytes(32).toString("hex") },
     stdio: "inherit",
   });
   testExitCode = await new Promise((resolve, reject) => {
     child.once("error", reject);
     child.once("exit", code => resolve(code ?? 1));
   });
-  if (testExitCode === 0 && start && stop) {
+  if (!browser && testExitCode === 0 && start && stop) {
     const state = async () => {
       const client = new Client({ connectionString: url, connectionTimeoutMillis: 3000 });
       try {

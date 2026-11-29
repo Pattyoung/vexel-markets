@@ -1,0 +1,107 @@
+import { randomBytes,randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createRequire } from "node:module";
+import { Pool } from "pg";
+import { WebSocket } from "ws";
+import { migrate } from "../src/migration-runner";
+import { CustomerAuth } from "../src/live/customer-auth";
+import type { stagingTerminal as StagingTerminal } from "../src/live/staging-http";
+
+export {WebSocket};
+export async function browserStaging(connectionString:string,origin:string){
+  const load=createRequire(__filename);
+  load("reflect-metadata");
+  const {stagingTerminal}=load("../dist/live/staging-http") as {stagingTerminal:typeof StagingTerminal};
+  const admin=new Pool({connectionString});
+  const suffix=randomUUID().replaceAll("-","");
+  const database="live_test_"+suffix, role="stage_runtime_"+suffix;
+  const password=randomBytes(24).toString("hex");
+  const uri=new URL(connectionString);
+  uri.pathname="/"+database;
+  const owner=new Pool({connectionString:uri.toString()});
+  uri.username=role;uri.password=password;
+  const runtime=new Pool({connectionString:uri.toString(),max:8});
+  let databaseCreated=false,roleCreated=false,app:Awaited<ReturnType<typeof stagingTerminal>>|undefined;
+  async function close(){
+    await app?.close();await runtime.end();await owner.end();
+    try {
+      if (databaseCreated) await admin.query(`DROP DATABASE ${database}`);
+      if (roleCreated) await admin.query(`DROP ROLE ${role}`);
+    } finally {await admin.end();}
+  }
+  try {
+    await admin.query(`CREATE DATABASE ${database}`);databaseCreated=true;
+    await admin.query(`CREATE ROLE ${role} LOGIN PASSWORD '${password}'`);roleCreated=true;
+    await migrate(owner,"live",database);
+    await owner.query(`CREATE SCHEMA vexel_fixture_capability;
+      REVOKE CONNECT,TEMPORARY ON DATABASE ${database} FROM PUBLIC;
+      GRANT CONNECT ON DATABASE ${database} TO ${role};
+      GRANT USAGE ON SCHEMA vexel_live TO ${role};
+      GRANT SELECT ON ALL TABLES IN SCHEMA vexel_live TO ${role};
+      GRANT INSERT ON vexel_live.identities,vexel_live.credentials,vexel_live.sessions,vexel_live.refresh_history,
+        vexel_live.identity_challenges,vexel_live.identity_throttle,vexel_live.security_events,vexel_live.orders,
+        vexel_live.fills,vexel_live.allocations,vexel_live.journals,vexel_live.audit_outbox,vexel_live.terminal_events,
+        vexel_live.requote_offers,vexel_live.requote_resolutions TO ${role};
+      GRANT UPDATE ON vexel_live.credentials,vexel_live.sessions,vexel_live.identity_challenges,vexel_live.identity_throttle,
+        vexel_live.accounts,vexel_live.instruments,vexel_live.requote_offers TO ${role};
+      GRANT USAGE ON ALL SEQUENCES IN SCHEMA vexel_live TO ${role}`);
+    const id=(await owner.query("SELECT database_id FROM vexel_live.environment")).rows[0].database_id;
+    let token="";
+    const auth=new CustomerAuth(runtime,async(_email,_purpose,code)=>{token=code;});
+    app=await stagingTerminal(runtime,auth,{database,id},[origin]);
+    app.server.listen(0,"127.0.0.1");await once(app.server,"listening");
+    const port=(app.server.address() as {port:number}).port;
+    const [compliance,author,reviewer,activator,account,instrument,chart,alternate]=Array.from({length:8},randomUUID);
+    for (const [index,actor] of [compliance,author,reviewer,activator].entries()) {
+      await owner.query("INSERT INTO vexel_live.identities(id,issuer,subject,role) VALUES($1,'fixture',$2,$3)",
+        [actor,actor,["compliance_reviewer","policy_author","policy_reviewer","policy_activator"][index]]);
+    }
+    await owner.query("INSERT INTO vexel_live.instruments VALUES($1,'STAGE-CFD','forex')",[instrument]);
+    const band={provider:"staging-fixture",feed:"test-only",providerSymbol:"STAGE-CFD",
+      sessionFrom:new Date(Date.now()-60000).toISOString(),sessionTo:new Date(Date.now()+3600000).toISOString()};
+    async function approve(kind:string,terms:object){
+      const version=randomUUID();
+      await owner.query(`INSERT INTO vexel_live.trading_versions(id,instrument_id,kind,terms,effective_window,proposed_by)
+        VALUES($1,$2,$3,$4,tstzrange(now()-interval '1 minute',now()+interval '1 hour','[)'),$5)`,
+      [version,instrument,kind,{environment:"live",...terms},author]);
+      await owner.query("INSERT INTO vexel_live.trading_version_reviews(version_id,reviewer,evidence_reference) VALUES($1,$2,'staging only')",[version,reviewer]);
+      await owner.query("INSERT INTO vexel_live.trading_version_activations(version_id,activated_by) VALUES($1,$2)",[version,activator]);
+      return version;
+    }
+    const entitlement=await approve("test_entitlement",{...band,purpose:"execution_fixture"});
+    const spec=await approve("specification",{...band,method:"linear",contractSize:"100",minLots:"0.1",maxLots:"5",lotStep:"0.1",
+      commissionPerLot:"2",financing:"none",profitCurrency:"USD",
+      pricing:{tick:"0.01",spreadTicks:2,maxSpreadTicks:5,maxAgeMs:180000,futureSkewMs:0,maxMoveBps:500,recoveryTicks:2}});
+    await approve("execution",{model:"instant",exactPrice:true,rounding:"half_away_from_zero",requote:true,requoteMs:45000});
+    await approve("risk",{marginPerLot:"100",maxAccountLots:"5",maxGrossLots:"5"});
+    await owner.query(`INSERT INTO vexel_live.charts(id,entity,currency,precision,active_window,approved_by,evidence_reference)
+      VALUES($1,'staging-fixture','USD',2,tstzrange(now()-interval '1 minute',now()+interval '1 hour','[)'),$2,'staging only')`,[chart,reviewer]);
+    await owner.query(`INSERT INTO vexel_live.chart_accounts(chart_id,purpose,code,book)
+      SELECT $1,purpose,purpose,book FROM (VALUES ('customer_liability','customer'),('cash_control','customer'),
+        ('dealing','broker'),('commission','broker'),('broker_control','broker')) c(purpose,book)`,[chart]);
+    let sequence=0;
+    return {port,account,alternate,instrument,owner,close,challenge:()=>token,
+      async fund(email:string){
+        const {rows:[customer]}=await owner.query("SELECT identity_id FROM vexel_live.credentials WHERE email=$1 AND verified",[email]);
+        await owner.query("INSERT INTO vexel_live.accounts(id,customer_id,legal_entity,currency) VALUES($1,$3,'staging-fixture','USD'),($2,$3,'staging-fixture','USD')",
+          [account,alternate,customer.identity_id]);
+        await owner.query(`INSERT INTO vexel_live.account_eligibility(id,account_id,reviewer_id,decision,evidence_reference,valid_until)
+          VALUES($1,$2,$3,'approved','test-only eligibility',now()+interval '1 hour')`,[randomUUID(),account,compliance]);
+        await owner.query("INSERT INTO vexel_live.account_books VALUES($1,$2,'staging-fixture','USD')",[account,chart]);
+        const seed=randomUUID();
+        await owner.query("INSERT INTO vexel_live.test_opening_evidence VALUES($1,$2,1000)",[seed,account]);
+        await owner.query(`INSERT INTO vexel_live.journals(account_id,chart_id,entity,currency,event_id,kind,book,debit,credit,amount)
+          VALUES($1,$2,'staging-fixture','USD',$3,'test_seed','customer','cash_control','customer_liability',1000)`,[account,chart,seed]);
+      },
+      async quote(bid:string,ask:string,expired=false){
+        const quoteId=randomUUID();
+        await owner.query(`INSERT INTO vexel_live.quotes(id,instrument_id,entitlement_id,spread_version_id,
+          origin,provider,feed,provider_symbol,observation_id,source_at,valid_until,sequence,reference_bid,reference_ask,bid,ask,evidence)
+          VALUES($1,$2,$3,$4,'test_fixture','staging-fixture','test-only','STAGE-CFD',$1::uuid::text,
+          now()-CASE WHEN $8 THEN interval '2 seconds' ELSE interval '0 seconds' END,
+          CASE WHEN $8 THEN now()-interval '1 second' ELSE now()+interval '2 minutes' END,$5,$6,$7,$6,$7,'{"fixture":true}')`,
+        [quoteId,instrument,entitlement,spec,++sequence,bid,ask,expired]);
+        return quoteId;
+      }};
+  } catch(error) {await close();throw error;}
+}

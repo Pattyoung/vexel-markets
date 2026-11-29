@@ -48,7 +48,8 @@ function validPricing(p:Policy|undefined) {
 }
 
 export class LiveExecution {
-  constructor(private readonly pool:Pool,private readonly authenticate:Authenticate) {}
+  constructor(private readonly pool:Pool,private readonly authenticate:Authenticate,
+    private readonly verifyFill?:(client:PoolClient,order:LiveOrder,result:Filled)=>Promise<void>) {}
 
   async rejectRequote(credential:string,offerId:string) {
     const actor=await this.authenticate(credential);
@@ -225,6 +226,8 @@ export class LiveExecution {
       await client.query(`INSERT INTO vexel_live.requote_resolutions(offer_id,decision,accepted_order_id,actor)
         VALUES($1,'accepted',$2,$3)`,[order.acceptedOfferId,orderId,actor.customerId]);
     }
-    return writer.commit(client,prepared,orderId,actor.customerId,actor.correlationId,storage);
+    const fill=await writer.commit(client,prepared,orderId,actor.customerId,actor.correlationId,storage);
+    await this.verifyFill?.(client,order,fill);
+    return fill;
   }
 }

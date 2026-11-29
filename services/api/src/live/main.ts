@@ -1,10 +1,12 @@
 import { createServer } from "node:http";
 import { Pool } from "pg";
 import { verifyLiveDatabase } from "./identity";
-import { CustomerAuth, type DeliverChallenge } from "./customer-auth";
+import { CustomerAuth } from "./customer-auth";
+import { mailRelay } from "./mail-relay";
 import { LiveCustomerApi } from "./customer-http";
 import { ReferenceMarket } from "./reference-market";
 import { startReferenceRuntime } from "./reference-runtime";
+import { staffOidc } from "./staff-oidc";
 
 async function main() {
   const connectionString=process.env.LIVE_DATABASE_URL;
@@ -17,22 +19,16 @@ async function main() {
   pool.on("error",()=>console.error("Live PostgreSQL idle connection unavailable"));
   const verify=()=>verifyLiveDatabase(pool,{database,id});
   try { await verify(); } catch (error) { await pool.end(); throw error; }
-  const mailUrl=process.env.LIVE_MAIL_RELAY_URL;
-  const mailToken=process.env.LIVE_MAIL_RELAY_TOKEN;
-  let deliver:DeliverChallenge|undefined;
-  if (mailUrl || mailToken) {
-    if (!mailUrl || !mailToken || new URL(mailUrl).protocol!=="https:") throw new Error("Live mail relay requires an HTTPS endpoint and scoped token");
-    deliver=async(email,purpose,token)=>{
-      const result=await fetch(mailUrl,{method:"POST",redirect:"error",signal:AbortSignal.timeout(5000),
-        headers:{"Content-Type":"application/json",Authorization:"Bearer "+mailToken},
-        body:JSON.stringify({email,purpose,token})});
-      if (!result.ok) throw new Error("Challenge delivery unavailable");
-    };
-  }
+  const deliver=mailRelay(process.env.LIVE_MAIL_RELAY_URL,process.env.LIVE_MAIL_RELAY_TOKEN);
   const market=new ReferenceMarket(pool);
   const key=process.env.LIVE_MFA_KEY_HEX;
   if (key && !/^[0-9a-f]{64}$/i.test(key)) throw new Error("Live MFA key must be a 32-byte secret");
-  const api=new LiveCustomerApi(pool,new CustomerAuth(pool,deliver,undefined,key ? Buffer.from(key,"hex") : undefined),market);
+  const {LIVE_STAFF_ISSUER:issuer,LIVE_STAFF_AUDIENCE:audience,LIVE_STAFF_JWKS_URL:jwksUrl,LIVE_STAFF_MFA_ACR:mfaAcr}=process.env;
+  if ([issuer,audience,jwksUrl,mfaAcr].some(Boolean) && ![issuer,audience,jwksUrl,mfaAcr].every(Boolean)) {
+    throw new Error("Complete staff OIDC configuration required");
+  }
+  const staff=issuer && audience && jwksUrl && mfaAcr ? staffOidc({issuer,audience,jwksUrl,mfaAcr}) : undefined;
+  const api=new LiveCustomerApi(pool,new CustomerAuth(pool,deliver,staff,key ? Buffer.from(key,"hex") : undefined),market);
   let stopFeed:(()=>Promise<void>)|undefined;
   if (process.env.LIVE_KRAKEN_REFERENCE==="enabled") {
     if (!process.env.LIVE_FEED_DATABASE_URL) throw new Error("Independent feed database credentials are required");

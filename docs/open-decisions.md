@@ -31,3 +31,5 @@ The confirmed direction is recorded in the [production brokerage roadmap](PRODUC
 | T09 | Runtime capability gates, provider and staff isolation, demo exclusion from production builds, infrastructure as code, release, monitoring and RPO/RTO verification | Operations, Security and Engineering | Production-shaped staging |
 
 Live integration fixtures in the isolated trade suite supply their own authority, contract, fixed margin, fees, execution terms and account funding evidence. The suite gives no commercial approval. Release still requires approved charts and FX/financing policies, live identity verification, independently verified data rights, collateral and custody evidence, and production restore and monitoring sign-off.
+
+Operations must record the selected staff issuer, API audience, signed MFA assurance claim and key-rotation policy before enabling the OIDC verifier. Staging can use only its independently approved test policies and ledger evidence. Product and Risk must still approve the pending/protective order and liquidation policy before those workflows can be enabled on the isolated writer.

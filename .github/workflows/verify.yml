@@ -36,3 +36,5 @@ jobs:
           TEST_DATABASE_URL: postgresql://postgres:vexel-ci-disposable@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:e2e
+        env:
+          STAGING_E2E_DATABASE_URL: postgresql://postgres:vexel-ci-disposable@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres

@@ -77,12 +77,12 @@ export class ReferenceMarket implements FeedSink {
   async catalog() {
     return (await this.pool.query(`SELECT i.id,i.symbol,i.asset_class,s.id AS specification_id,
       s.terms->>'minLots' AS min_lots,s.terms->>'maxLots' AS max_lots,s.terms->>'lotStep' AS lot_step,
-      CASE WHEN p.customer_display AND h.state->>'status'='available' AND h.valid_until>clock_timestamp()
+      CASE WHEN coalesce(control.action,'')<>'suspended' AND p.customer_display AND h.state->>'status'='available' AND h.valid_until>clock_timestamp()
         AND h.policy_id=s.id THEN 'reference_available' ELSE 'unavailable' END AS reference_status,
-      CASE WHEN p.customer_display AND h.state->>'status'='available' AND h.valid_until>clock_timestamp()
+      CASE WHEN coalesce(control.action,'')<>'suspended' AND p.customer_display AND h.state->>'status'='available' AND h.valid_until>clock_timestamp()
         AND h.policy_id=s.id THEN jsonb_build_object('bid',o.bid::text,'ask',o.ask::text,'sourceAt',o.source_at,
         'provider',p.provider,'symbol',p.symbol,'validUntil',least(h.valid_until,upper(p.effective_window))) END AS reference,
-      CASE WHEN p.derived_display AND h.indicative_bid IS NOT NULL AND h.state->>'status'='available' AND h.valid_until>clock_timestamp()
+      CASE WHEN coalesce(control.action,'')<>'suspended' AND p.derived_display AND h.indicative_bid IS NOT NULL AND h.state->>'status'='available' AND h.valid_until>clock_timestamp()
         AND h.policy_id=s.id THEN jsonb_build_object('bid',h.indicative_bid::text,'ask',h.indicative_ask::text,'policyId',h.policy_id) END AS indicative,
       false AS executable,'unavailable' AS trading_status
       FROM vexel_live.instruments i
@@ -91,17 +91,20 @@ export class ReferenceMarket implements FeedSink {
         WHERE p.instrument_id=i.id AND p.provider=s.terms->>'provider' AND p.feed=s.terms->>'feed'
         ORDER BY lower(p.effective_window) DESC,p.id LIMIT 1) p ON true
       LEFT JOIN vexel_live.reference_heads h ON h.permission_id=p.id
+      LEFT JOIN vexel_live.reference_control_heads control ON control.permission_id=p.id
       LEFT JOIN vexel_live.provider_observations o ON o.id=h.observation_id ORDER BY i.symbol LIMIT 500`)).rows;
   }
 
   async monitor() {
     return (await this.pool.query(`SELECT p.id,p.provider,p.symbol,p.instrument_id,active.id IS NOT NULL AS entitled,
       p.customer_display,p.derived_pricing,p.derived_display,upper(p.effective_window) AS expires,h.state->>'status' AS connection,
+      control.action AS staff_control,
       o.source_at,o.received_at,h.valid_until,e.kind AS last_event,e.recorded_at AS last_event_at,
       (extract(epoch FROM o.received_at-o.source_at)*1000)::bigint AS latency_ms,
       (extract(epoch FROM clock_timestamp()-o.source_at)*1000)::bigint AS age_ms
       FROM vexel_live.reference_permissions p LEFT JOIN vexel_live.active_reference_permissions active USING(id)
       LEFT JOIN vexel_live.reference_heads h ON h.permission_id=p.id
+      LEFT JOIN vexel_live.reference_control_heads control ON control.permission_id=p.id
       LEFT JOIN vexel_live.provider_observations o ON o.id=h.observation_id
       LEFT JOIN LATERAL(SELECT kind,recorded_at FROM vexel_live.provider_events WHERE permission_id=p.id ORDER BY id DESC LIMIT 1) e ON true
       ORDER BY p.provider,p.symbol LIMIT 500`)).rows;

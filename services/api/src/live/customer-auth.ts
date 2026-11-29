@@ -10,7 +10,7 @@ const validToken=(value:string)=>/^[A-Za-z0-9_-]{43}$/.test(value);
 const validEmail=(value:string)=>value.length<=254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 const validPassword=(value:string)=>value.length>=12 && value.length<=128;
 export type DeliverChallenge=(email:string,purpose:"verify"|"reset",token:string)=>Promise<void>;
-export type VerifyExternalIdentity=(token:string)=>Promise<{issuer:string;subject:string}|undefined>;
+export type VerifyExternalIdentity=(token:string)=>Promise<{issuer:string;subject:string;staffOnly?:boolean}|undefined>;
 export type LivePrincipal={id:string;role:string};
 export class CustomerAuth {
   constructor(private readonly pool:Pool,private readonly deliver?:DeliverChallenge,
@@ -226,8 +226,8 @@ export class CustomerAuth {
       if (!access || access.length>8192) return;
       const identity=await this.verifyExternal?.(access);
       if (!identity || identity.issuer==="vexel-local") return;
-      return (await this.pool.query("SELECT id,role FROM vexel_live.identities WHERE issuer=$1 AND subject=$2",
-        [identity.issuer,identity.subject])).rows[0];
+      return (await this.pool.query(`SELECT id,role FROM vexel_live.identities WHERE issuer=$1 AND subject=$2
+        AND (NOT $3::boolean OR role<>'customer')`,[identity.issuer,identity.subject,Boolean(identity.staffOnly)])).rows[0];
     }
     return (await this.pool.query(`SELECT i.id,i.role FROM vexel_live.sessions s JOIN vexel_live.identities i ON i.id=s.identity_id
       WHERE s.access_digest=$1 AND s.access_expires>clock_timestamp() AND s.refresh_expires>clock_timestamp() AND NOT s.revoked`,

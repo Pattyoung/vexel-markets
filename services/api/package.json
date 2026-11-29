@@ -6,6 +6,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/main.js",
     "start:live": "node dist/live/main.js",
+    "start:staging": "node dist/live/staging-main.js",
     "migrate:live": "node dist/live/provision.js",
     "dev": "node --env-file-if-exists=../../.env dist/main.js",
     "migrate": "node --env-file-if-exists=../../.env dist/migrate.js",

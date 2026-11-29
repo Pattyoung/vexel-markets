@@ -1,0 +1,90 @@
+import { expect,test } from "@playwright/test";
+import { browserStaging,WebSocket } from "../../services/api/test/staging-browser-fixture";
+
+test("customer submits a reconciled staging trade from the terminal",async({page})=>{
+  const database=process.env.STAGING_E2E_DATABASE_URL;
+  test.skip(!database,"Requires the isolated PostgreSQL test service");
+  test.setTimeout(120000);
+  page.setDefaultTimeout(12000);
+  const origin="http://localhost:3102";
+  const fixture=await browserStaging(database!,origin);
+  const email="staging-browser@example.test",password="staging-fixture-password";
+  try {
+    await page.route("**/v1/live/**",async route=>{
+      const url=new URL(route.request().url());
+      const response=await route.fetch({url:"http://127.0.0.1:"+fixture.port+url.pathname+url.search});
+      await route.fulfill({response});
+    });
+    await page.routeWebSocket("**/v1/live/stream",route=>{
+      const socket=new WebSocket("ws://127.0.0.1:"+fixture.port+"/v1/live/stream",{origin});
+      const queue:(string|Buffer)[]=[];
+      route.onMessage(message=>{if(socket.readyState===WebSocket.OPEN)socket.send(message);else queue.push(message);});
+      route.onClose(()=>{if(socket.readyState===WebSocket.OPEN || socket.readyState===WebSocket.CONNECTING) socket.close();});
+      socket.once("open",()=>{for(const message of queue)socket.send(message);});
+      socket.on("message",message=>route.send(message.toString()));
+      socket.on("close",code=>route.close({code:code===1006 ? 1011 : code}));
+      socket.on("error",()=>route.close({code:1011}));
+    });
+    await page.goto(origin+"/live");
+    const action=page.getByRole("combobox",{name:"Action",exact:true});
+    await page.getByLabel("Email",{exact:true}).fill(email);
+    await page.getByLabel("Password",{exact:true}).fill(password);
+    await action.selectOption("register");
+    await expect(action).toHaveValue("register");
+    await page.getByRole("button",{name:"Continue"}).click();
+    await expect(page.getByText("Check your email",{exact:false})).toBeVisible();
+    await action.selectOption("verify");
+    await page.getByLabel("Verification or reset token").fill(fixture.challenge());
+    await page.getByRole("button",{name:"Continue"}).click();
+    await expect(page.getByText("Confirmed. You can sign in.")).toBeVisible();
+    await fixture.fund(email);
+    await fixture.quote("100","100.02");
+    await action.selectOption("login");
+    await page.getByRole("button",{name:"Continue"}).click();
+    await expect(page.getByText("Isolated staging · Test fixtures · No real money")).toBeVisible();
+    await page.getByLabel("Trading account").selectOption(fixture.account);
+    await page.getByLabel("Search instruments").fill("STAGE");
+    await page.getByRole("button",{name:/STAGE-CFD/}).click();
+    await expect(page.getByText(/Test executable 100 \/ 100.02/)).toBeVisible();
+    await page.getByLabel("Volume (lots)").fill("0.15");
+    await expect(page.getByText(/Volume is outside the instrument limits/)).toBeVisible();
+    await expect(page.getByRole("button",{name:"Submit test market order"})).toBeDisabled();
+    await page.getByLabel("Volume (lots)").fill("1");
+    await expect(page.getByText(/Estimated margin 100 USD · Commission 2/)).toBeVisible();
+    await page.getByRole("button",{name:"Use displayed test quote"}).click();
+    await fixture.quote("101","101.02");
+    await expect(page.getByText(/Test executable 101 \/ 101.02/)).toBeVisible();
+    await page.getByRole("button",{name:"Submit test market order"}).click();
+    await page.getByRole("button",{name:"Reject test requote"}).click();
+    await expect(page.getByText(/Test price 101.02 · rejected/)).toBeVisible();
+    await page.getByRole("button",{name:"Use displayed test quote"}).click();
+    await fixture.quote("102","102.02");
+    await expect(page.getByText(/Test executable 102 \/ 102.02/)).toBeVisible();
+    await page.getByRole("button",{name:"Submit test market order"}).click();
+    await page.getByRole("button",{name:"Accept test requote"}).click();
+    await expect(page.getByText("Staging fill committed")).toBeVisible();
+    await expect(page.getByText(/Balance 998 USD · Equity 996 · Used margin 100/)).toBeVisible();
+    await fixture.quote("103","103.02",true);
+    await expect(page.getByText(/Equity Unavailable · Used margin 100/)).toBeVisible();
+    await fixture.quote("103","103.02");
+    await expect(page.getByText(/Test executable 103 \/ 103.02/)).toBeVisible();
+    await page.getByRole("button",{name:"Close position"}).click();
+    await page.getByLabel("Close volume").fill("0.4");
+    await page.getByRole("button",{name:"Confirm test close"}).click();
+    await expect(page.getByText(/0.6 lots · Margin 60/)).toBeVisible();
+    await fixture.quote("104","104.02");
+    await expect(page.getByText(/Test executable 104 \/ 104.02/)).toBeVisible();
+    await page.getByRole("button",{name:"Close position"}).click();
+    await page.getByRole("button",{name:"Confirm test close"}).click();
+    await expect(page.getByText(/Balance 1154 USD · Equity 1154 · Used margin 0/)).toBeVisible();
+    await expect(page.getByText("No open positions are available.")).toBeVisible();
+    await expect(page.getByRole("heading",{name:"Execution history"})).toBeVisible();
+    await expect(page.getByText(/commission · 1.2 USD/)).toBeVisible();
+    const {rows:[counts]}=await fixture.owner.query(`SELECT
+      (SELECT count(*)::int FROM vexel_live.fills) AS fills,
+      (SELECT count(*)::int FROM vexel_live.terminal_events WHERE kind='valuation' AND evidence->>'reconciled'='true') AS reconciled`);
+    expect(counts).toEqual({fills:3,reconciled:3});
+    await page.getByRole("button",{name:"Sign out"}).click();
+    await expect(page.getByRole("status")).toHaveText("Signed out");
+  } finally {await fixture.close();}
+});

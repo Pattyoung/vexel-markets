@@ -7,10 +7,10 @@ export function Brand({ href = "/" }: { href?: string }) {
   return <a className="brand" href={href}><span aria-hidden="true">V</span> Vexel Markets</a>;
 }
 
-export function Frame({ label, groups, current, children, dark = false }: { label: string; groups?: NavGroup[]; current?: string; children: ReactNode; dark?: boolean }) {
+export function Frame({ label, groups, current, children, dark = false, badge="DEMO · Simulated data" }: { label: string; groups?: NavGroup[]; current?: string; children: ReactNode; dark?: boolean; badge?:string }) {
   return <div className={dark ? "terminal-shell" : "app-shell"}>
     <a className="skip-link" href="#main">Skip to content</a>
-    <header className="app-header"><Brand /><span className="app-label">{label}</span><span className="badge">DEMO · Simulated data</span></header>
+    <header className="app-header"><Brand /><span className="app-label">{label}</span><span className="badge">{badge}</span></header>
     <div className={groups ? "shell-grid" : ""}>
       {groups && <nav className="sidebar" aria-label={label}>{groups.map(group => <section key={group.label}><h2>{group.label}</h2>{group.items.map(item => <a key={item.href} href={item.href} aria-current={current === item.href ? "page" : undefined}>{item.title}</a>)}</section>)}</nav>}
       <main id="main" className={dark ? "terminal-main" : "workspace"}>{children}</main>

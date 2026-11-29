@@ -17,7 +17,8 @@ test("serves isolated verified customer sessions and rights-gated reference pric
   url.pathname="/"+database;
   const pool=new Pool({connectionString:url.toString()});
   let code="";
-  const auth=new CustomerAuth(pool,async(_email,_purpose,value)=>{code=value;},undefined,randomBytes(32));
+  const auth=new CustomerAuth(pool,async(_email,_purpose,value)=>{code=value;},
+    async value=>value==="test-ops-credential" ? {issuer:"fixture",subject:"operations",staffOnly:true} : undefined,randomBytes(32));
   const market=new ReferenceMarket(pool);
   const api=new LiveCustomerApi(pool,auth,market);
   const server=createServer(async(req,res)=>{if (!await api.handle(req,res)) res.writeHead(404).end();});
@@ -111,8 +112,19 @@ test("serves isolated verified customer sessions and rights-gated reference pric
     await market.ingest(delivery("3"));
     await market.ingest(delivery("4"));
     expect((await market.catalog())[0].reference).not.toBeNull();
-    await pool.query("INSERT INTO vexel_live.reference_retirements(permission_id,actor,reason) VALUES($1,$2,'fixture revoke')",[permission,activator]);
+    await pool.query("INSERT INTO vexel_live.identities(id,issuer,subject,role) VALUES($1,'fixture','operations','operations')",[randomUUID()]);
+    const control="operations/reference/"+permission+"/";
+    expect((await call(control+"suspend",{reason:"test recovery"},"test-ops-credential")).status).toBe(200);
+    expect((await market.catalog())[0].reference).toBeNull();
+    expect((await call(control+"resume",{reason:"no new book"},"test-ops-credential")).status).toBe(409);
+    await new Promise(resolve=>setTimeout(resolve,25));
     await market.ingest(delivery("5"));
+    await market.ingest(delivery("6"));
+    expect((await market.catalog())[0].reference).toBeNull();
+    expect((await call(control+"resume",{reason:"validated recovery"},"test-ops-credential")).status).toBe(200);
+    expect((await market.catalog())[0].reference).not.toBeNull();
+    await pool.query("INSERT INTO vexel_live.reference_retirements(permission_id,actor,reason) VALUES($1,$2,'fixture revoke')",[permission,activator]);
+    await market.ingest(delivery("7"));
     expect((await market.catalog())[0]).toMatchObject({reference:null,indicative:null,executable:false});
     expect((await market.mappings("test-fixture-provider","fixture"))).toEqual([]);
     expect((await pool.query("SELECT to_regnamespace('vexel') AS demo")).rows[0].demo).toBeNull();

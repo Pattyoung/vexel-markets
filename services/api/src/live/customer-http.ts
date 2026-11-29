@@ -4,6 +4,7 @@ import type { Pool } from "pg";
 import { WebSocket,WebSocketServer } from "ws";
 import { CustomerAuth } from "./customer-auth";
 import { ReferenceMarket } from "./reference-market";
+import type { StagingOrders } from "./staging-orders";
 
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 type Body=Record<string,unknown>;
@@ -29,7 +30,20 @@ async function read(request:IncomingMessage):Promise<Body>{
 
 export class LiveCustomerApi {
   private readonly sockets=new WebSocketServer({noServer:true,maxPayload:2048});
-  constructor(private readonly pool:Pool,private readonly auth:CustomerAuth,private readonly market:ReferenceMarket){}
+  private readonly refresh=new Set<()=>void>();
+  constructor(private readonly pool:Pool,private readonly auth:CustomerAuth,private readonly market:ReferenceMarket,
+    private readonly staging?:StagingOrders){}
+
+  private get environment(){return this.staging ? "staging_test" : "live";}
+
+  private async instruments(){
+    if (!this.staging) return this.market.catalog();
+    const [catalog,quotes]=await Promise.all([this.staging.catalog(),this.staging.executableQuotes()]);
+    const byInstrument=new Map(quotes.map(quote=>[quote.instrumentId,quote]));
+    return catalog.map(instrument=>({...instrument,executable:byInstrument.has(instrument.id),testQuote:byInstrument.get(instrument.id) ?? null}));
+  }
+
+  notify(){ for (const publish of this.refresh) publish(); }
 
   async handle(request:IncomingMessage,response:ServerResponse) {
     const path=(request.url ?? "").split("?")[0];
@@ -66,6 +80,18 @@ export class LiveCustomerApi {
       }
       const actor=await this.auth.principal(access);
       if (!actor) { reply(response,401,{status:"authentication_required"});return true; }
+      const [,controlled,action]=path.match(/^\/v1\/live\/operations\/reference\/([^/]+)\/(suspend|resume)$/) ?? [];
+      if (controlled && request.method==="POST") {
+        if (actor.role!=="operations") {reply(response,403,{status:"forbidden"});return true;}
+        let reason:string;
+        try {reason=field(await read(request),"reason").trim();} catch {reason="";}
+        if (!uuid.test(controlled) || !reason || reason.length>500) {reply(response,400,{status:"invalid_request"});return true;}
+        const requested=action==="suspend" ? "suspended" : "resumed";
+        const {rows:[outcome]}=await this.pool.query("SELECT vexel_live.control_reference($1,$2,$3,$4,$5) AS applied",
+          [controlled,actor.id,requested,reason,correlation]);
+        reply(response,outcome.applied ? 200 : 409,{status:outcome.applied ? requested : "recovery_unverified"});
+        return true;
+      }
       const [,permission]=path.match(/^\/v1\/live\/operations\/reference\/([^/]+)\/retire$/) ?? [];
       if (permission && request.method==="POST") {
         if (actor.role!=="policy_activator") { reply(response,403,{status:"forbidden"});return true; }
@@ -97,12 +123,17 @@ export class LiveCustomerApi {
         reply(response,200,{environment:"live",profile:{id:actor.id,...profile}});return true;
       }
       if (path==="/v1/live/accounts" && request.method==="GET") {
-        reply(response,200,{environment:"live",accounts:await this.accounts(actor.id)});return true;
+        reply(response,200,{environment:this.environment,accounts:await this.accounts(actor.id)});return true;
       }
       if (path==="/v1/live/instruments" && request.method==="GET") {
-        reply(response,200,{environment:"live",instruments:await this.market.catalog()});return true;
+        reply(response,200,{environment:this.environment,instruments:await this.instruments()});return true;
       }
-      const [,account,resource]=path.match(/^\/v1\/live\/accounts\/([^/]+)\/(positions|history|orders|transactions|requotes|close)$/) ?? [];
+      if (path==="/v1/live/charts" && request.method==="GET" && this.staging) {
+        const query=new URL(request.url!,"http://localhost").searchParams;
+        reply(response,200,{environment:this.environment,bars:await this.staging.chart(query.get("instrument") ?? "",query.get("frame") ?? "")});
+        return true;
+      }
+      const [,account,resource]=path.match(/^\/v1\/live\/accounts\/([^/]+)\/(positions|history|orders|transactions|requotes|close|valuation|estimate)$/) ?? [];
       if (!account || !uuid.test(account)) { reply(response,404,{status:"not_found"});return true; }
       const allowed=await this.pool.query("SELECT 1 FROM vexel_live.accounts WHERE id=$1 AND customer_id=$2",[account,actor.id]);
       if (!allowed.rowCount) {
@@ -110,12 +141,27 @@ export class LiveCustomerApi {
         reply(response,404,{status:"not_found"});return true;
       }
       if (request.method==="POST" && ["orders","requotes","close"].includes(resource)) {
+        if (this.staging) {
+          let body:Body;
+          try { body=await read(request); } catch { reply(response,400,{status:"invalid_body"});return true; }
+          const key=request.headers["idempotency-key"];
+          const result=await this.staging.submit(access,account,resource,body,typeof key==="string" ? key : "");
+          reply(response,200,result);return true;
+        }
         await this.auth.accessEvent(actor,"trading_request_release_blocked",correlation);
         reply(response,409,{status:"live_release_blocked"});return true;
       }
+      if (request.method==="POST" && resource==="estimate" && this.staging) {
+        let body:Body;
+        try {body=await read(request);} catch {reply(response,400,{status:"invalid_body"});return true;}
+        reply(response,200,await this.staging.estimate(account,field(body,"instrument"),field(body,"lots")));return true;
+      }
+      if (request.method==="GET" && resource==="valuation" && this.staging) {
+        reply(response,200,{environment:this.environment,valuation:await this.staging.valuation(account)});return true;
+      }
       if (request.method!=="GET") { reply(response,405,{status:"method_not_allowed"});return true; }
       const statements:Record<string,string>={
-        positions:"SELECT position_id,instrument_id,remaining::text,margin::text FROM vexel_live.positions WHERE account_id=$1 AND remaining<>0 LIMIT 100",
+        positions:"SELECT position_id,instrument_id,trim_scale(remaining)::text AS remaining,margin::text FROM vexel_live.positions WHERE account_id=$1 AND remaining<>0 LIMIT 100",
         history:`SELECT f.position_id,o.instrument_id,f.price::text,f.delta::text,f.pnl::text,f.commission::text,f.executed_at
           FROM vexel_live.fills f JOIN vexel_live.orders o ON o.id=f.order_id WHERE o.account_id=$1 ORDER BY f.executed_at DESC LIMIT 100`,
         orders:`SELECT id,instrument_id,decision,reason,created_at FROM vexel_live.orders WHERE account_id=$1 ORDER BY created_at DESC LIMIT 100`,
@@ -127,7 +173,7 @@ export class LiveCustomerApi {
       };
       if (!statements[resource]) { reply(response,404,{status:"not_found"});return true; }
       await this.auth.accessEvent(actor,"account_records_read",correlation);
-      reply(response,200,{environment:"live",rows:(await this.pool.query(statements[resource],[account])).rows});
+      reply(response,200,{environment:this.environment,rows:(await this.pool.query(statements[resource],[account])).rows});
     } catch {
       reply(response,503,{status:"unavailable"});
     }
@@ -170,7 +216,7 @@ export class LiveCustomerApi {
           ws.close(1008,"Account unavailable");return;
         }
         const account=accountId ? (await this.pool.query(`SELECT
-          (SELECT coalesce(jsonb_agg(x),'[]') FROM (SELECT position_id,instrument_id,remaining::text,margin::text
+          (SELECT coalesce(jsonb_agg(x),'[]') FROM (SELECT position_id,instrument_id,trim_scale(remaining)::text AS remaining,margin::text
             FROM vexel_live.positions WHERE account_id=$1 AND remaining<>0 ORDER BY position_id LIMIT 100) x) AS positions,
           (SELECT coalesce(jsonb_agg(x),'[]') FROM (SELECT id,decision,reason,created_at FROM vexel_live.orders
             WHERE account_id=$1 ORDER BY created_at DESC LIMIT 100) x) AS orders,
@@ -178,8 +224,16 @@ export class LiveCustomerApi {
             FROM vexel_live.requote_offers q JOIN vexel_live.orders o ON o.id=q.original_order_id
             LEFT JOIN vexel_live.requote_resolutions r ON r.offer_id=q.id
             WHERE o.account_id=$1 ORDER BY q.offered_at DESC LIMIT 100) x) AS requotes`,[accountId])).rows[0] : undefined;
-        const snapshots=JSON.stringify({type:"snapshot",environment:"live",instruments:await this.market.catalog(),accounts,
-          ...(account ? {accountId,...account} : {})});
+        const detail=this.staging && accountId ? (await this.pool.query(`SELECT
+          (SELECT coalesce(jsonb_agg(x),'[]') FROM (SELECT event_id,kind,amount::text,currency,created_at FROM vexel_live.journals
+            WHERE account_id=$1 AND book='customer' ORDER BY id DESC LIMIT 100) x) AS transactions,
+          (SELECT coalesce(jsonb_agg(x),'[]') FROM (SELECT f.position_id,o.instrument_id,f.price::text,f.delta::text,
+            f.pnl::text,f.commission::text,f.executed_at FROM vexel_live.fills f JOIN vexel_live.orders o ON o.id=f.order_id
+            WHERE o.account_id=$1 ORDER BY f.executed_at DESC LIMIT 100) x) AS history,
+          (SELECT coalesce(max(sequence),0)::text FROM vexel_live.terminal_events WHERE account_id=$1 OR kind='quote') AS sequence`,[accountId])).rows[0] : {};
+        const snapshots=JSON.stringify({type:"snapshot",environment:this.environment,instruments:await this.instruments(),accounts,
+          ...(account ? {accountId,...account,...detail} : {}),
+          ...(this.staging && accountId ? {valuation:await this.staging.valuation(accountId)} : {})});
         if (ws.bufferedAmount>128*1024) ws.close(1013,"Consumer too slow");
         else if (snapshots!==last && ws.readyState===WebSocket.OPEN) { ws.send(snapshots);last=snapshots; }
       } catch { ws.close(1011,"Snapshot unavailable"); } finally { active=false; }
@@ -197,8 +251,10 @@ export class LiveCustomerApi {
       } catch { ws.close(1008,"Authentication required"); }
     });
     ws.on("error",()=>ws.terminate());
-    const timer=setInterval(()=>void publish(),1000);
-    ws.once("close",()=>{clearInterval(timer);clearTimeout(deadline);});
+    const kick=()=>void publish();
+    this.refresh.add(kick);
+    const timer=setInterval(kick,this.staging ? 3000 : 1000);
+    ws.once("close",()=>{this.refresh.delete(kick);clearInterval(timer);clearTimeout(deadline);});
   }
 
   close(){ for (const socket of this.sockets.clients) socket.terminate(); this.sockets.close(); }

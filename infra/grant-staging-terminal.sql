@@ -1,0 +1,17 @@
+\set ON_ERROR_STOP on
+-- Use a dedicated role created by the platform administrator. Run only on the isolated staging database.
+DO $$
+BEGIN
+  IF NOT vexel_live.fixture_evidence_allowed() OR to_regnamespace('vexel') IS NOT NULL
+  THEN RAISE EXCEPTION 'Staging grants require the isolated fixture database'; END IF;
+END;
+$$;
+GRANT USAGE ON SCHEMA vexel_live TO vexel_staging_runtime;
+GRANT SELECT ON ALL TABLES IN SCHEMA vexel_live TO vexel_staging_runtime;
+GRANT INSERT ON vexel_live.identities,vexel_live.credentials,vexel_live.sessions,vexel_live.refresh_history,
+  vexel_live.identity_challenges,vexel_live.identity_throttle,vexel_live.security_events,vexel_live.orders,
+  vexel_live.fills,vexel_live.allocations,vexel_live.journals,vexel_live.audit_outbox,vexel_live.terminal_events,
+  vexel_live.requote_offers,vexel_live.requote_resolutions TO vexel_staging_runtime;
+GRANT UPDATE ON vexel_live.credentials,vexel_live.sessions,vexel_live.identity_challenges,vexel_live.identity_throttle,
+  vexel_live.accounts,vexel_live.instruments,vexel_live.requote_offers TO vexel_staging_runtime;
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA vexel_live TO vexel_staging_runtime;

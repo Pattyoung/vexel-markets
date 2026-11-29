@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 
 /** Source-driven reconstruction. Run within a repeatable-read transaction for a stable cutoff. */
-export async function reconcileLiveAccount(client:PoolClient,account:string) {
+export async function reconcileLiveAccount(client:PoolClient,account:string,executableMarks?:readonly string[]) {
   const {rows}=await client.query(`WITH source AS (
     SELECT f.*,o.request,o.instrument_id,q.bid,q.ask,(s.terms->>'contractSize')::numeric AS contract_size,
       (s.terms->>'commissionPerLot')::numeric AS per_lot,(r.terms->>'marginPerLot')::numeric AS per_margin,c.precision,
@@ -41,11 +41,15 @@ export async function reconcileLiveAccount(client:PoolClient,account:string) {
   ), current_positions AS (
     SELECT DISTINCT ON (position_id) * FROM expected ORDER BY position_id,version DESC
   ), open_marks AS (
-    SELECT p.position_id,p.open_price,p.quantity,q.id AS quote_id,
+    SELECT p.position_id,p.instrument_id,i.asset_class,p.open_price,p.quantity,q.id AS quote_id,
       CASE WHEN t.id IS NOT NULL AND q.valid_until>clock_timestamp() AND q.spread_version_id=p.specification_id
+        AND ($2::uuid[] IS NULL OR q.id=ANY($2))
+        AND q.source_at<=q.received_at AND q.received_at<=clock_timestamp()
+        AND q.provider=t.terms->>'provider' AND q.feed=t.terms->>'feed' AND q.provider_symbol=t.terms->>'providerSymbol'
+        AND clock_timestamp() >= (t.terms->>'sessionFrom')::timestamptz AND clock_timestamp() < (t.terms->>'sessionTo')::timestamptz
         THEN round(((CASE WHEN p.quantity>0 THEN q.bid ELSE q.ask END)-p.open_price)*p.quantity*p.contract_size,p.precision)
       END AS pnl
-    FROM current_positions p LEFT JOIN LATERAL (
+    FROM current_positions p JOIN vexel_live.instruments i ON i.id=p.instrument_id LEFT JOIN LATERAL (
       SELECT * FROM vexel_live.quotes WHERE instrument_id=p.instrument_id ORDER BY sequence DESC LIMIT 1
     ) q ON true
     LEFT JOIN vexel_live.effective_trading_versions t ON t.id=q.entitlement_id AND t.kind='test_entitlement' AND q.origin='test_fixture'
@@ -72,11 +76,16 @@ export async function reconcileLiveAccount(client:PoolClient,account:string) {
     CASE WHEN NOT EXISTS(SELECT 1 FROM open_marks WHERE pnl IS NULL)
       THEN trim_scale(coalesce((SELECT sum(pnl) FROM open_marks),0))::text END AS "unrealizedPnl",
     coalesce((SELECT jsonb_agg(jsonb_build_object('positionId',position_id,'quantity',trim_scale(quantity)::text,
-      'openPrice',trim_scale(open_price)::text,'quoteId',quote_id,'pnl',trim_scale(pnl)::text) ORDER BY position_id) FROM open_marks),'[]') AS positions,
-    coalesce((SELECT jsonb_agg(to_jsonb(exceptions) ORDER BY kind,source_id) FROM exceptions),'[]') AS exceptions`,[account]);
+      'openPrice',trim_scale(open_price)::text,'quoteId',quote_id,'pnl',trim_scale(pnl)::text,
+      'status',CASE WHEN pnl IS NULL THEN 'valuation_unavailable' ELSE 'current' END) ORDER BY position_id) FROM open_marks),'[]') AS positions,
+    coalesce((SELECT jsonb_agg(to_jsonb(exposure) ORDER BY instrument_id) FROM (
+      SELECT instrument_id,asset_class,trim_scale(sum(quantity))::text AS net_lots,trim_scale(sum(abs(quantity)))::text AS gross_lots
+      FROM open_marks GROUP BY instrument_id,asset_class) exposure),'[]') AS exposure,
+    coalesce((SELECT jsonb_agg(to_jsonb(exceptions) ORDER BY kind,source_id) FROM exceptions),'[]') AS exceptions`,[account,executableMarks ?? null]);
   const row=rows[0];
   const equity=(await client.query(`SELECT trim_scale($1::numeric+$2::numeric)::text AS equity,
-    trim_scale($1::numeric+$2::numeric-$3::numeric)::text AS "freeMargin"`,
+    trim_scale($1::numeric+$2::numeric-$3::numeric)::text AS "freeMargin",
+    CASE WHEN $3::numeric>0 THEN trim_scale(round(100*($1::numeric+$2::numeric)/$3::numeric,4))::text END AS "marginLevel"`,
   [row.expectedBalance,row.unrealizedPnl,row.usedMargin])).rows[0];
   return {...row,...equity,reconciled:row.expectedBalance===row.actualBalance && !row.exceptions.length};
 }

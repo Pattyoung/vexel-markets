@@ -65,6 +65,15 @@ test("enforces governed proposals and cross-currency tiered initial and maintena
     const opened=await call(account+"/orders",order);
     expect(opened.status).toBe("filled");
     expect((await call(account+"/valuation")).valuation).toMatchObject({usedMargin:"288.6",maintenanceMargin:"166.5",reconciled:true});
+    await f.quote("96.17","96.19");
+    let status="";
+    const deadline=Date.now()+12000;
+    while (Date.now()<deadline) {
+      status=(await call(account+"/valuation")).valuation.risk?.status;
+      if (status==="maintenance_breach") break;
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    expect(status).toBe("maintenance_breach");
     const closing=await f.quote("101","101.02");
     expect(await call(account+"/close",{...order,quote:closing,lots:"1",positionId:opened.positionId,side:"sell",price:"101"}))
       .toMatchObject({status:"filled"});

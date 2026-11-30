@@ -26,7 +26,10 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
   ), converted AS (
     SELECT *,vexel_live.convert_fx(specification_id,original_pnl,spec->>'profitCurrency',currency,precision,fx_at) AS expected_pnl_fx,
       vexel_live.convert_fx(specification_id,-original_fee,coalesce(spec->'commission'->>'currency',currency),
-        currency,precision,fx_at) AS expected_fee_fx
+        currency,precision,fx_at) AS expected_fee_fx,
+      vexel_live.functional_fx(specification_id,original_pnl,spec->>'profitCurrency',fx_at) AS expected_functional_pnl,
+      vexel_live.functional_fx(specification_id,-original_fee,coalesce(spec->'commission'->>'currency',currency),fx_at)
+        AS expected_functional_fee
     FROM original
   ), expected AS (
     SELECT *,CASE WHEN spec ? 'fx' THEN (expected_pnl_fx->>'amount')::numeric ELSE round(original_pnl,precision) END AS expected_pnl,
@@ -66,7 +69,9 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     WHERE p.quantity<>0
   ), converted_marks AS (
     SELECT *,CASE WHEN spec ? 'fx' THEN vexel_live.convert_fx(specification_id,original_pnl,spec->>'profitCurrency',
-      currency,precision,statement_timestamp()) END AS conversion FROM marked
+      currency,precision,statement_timestamp()) END AS conversion,
+      vexel_live.functional_fx(specification_id,original_pnl,spec->>'profitCurrency',statement_timestamp())
+        AS functional_conversion FROM marked
   ), open_marks AS (
     SELECT *,CASE WHEN spec ? 'fx' THEN (conversion->>'amount')::numeric ELSE round(original_pnl,precision) END AS pnl
     FROM converted_marks
@@ -78,7 +83,10 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
         OR price IS DISTINCT FROM (request->>'price')::numeric
     UNION ALL SELECT 'fx_evidence_mismatch',id FROM expected WHERE
       (spec ? 'fx' AND (expected_pnl_fx IS NULL OR expected_fee_fx IS NULL OR fx_at>executed_at
-        OR fx_evidence IS DISTINCT FROM jsonb_build_object('pnl',expected_pnl_fx,'commission',expected_fee_fx)))
+        OR ((spec->'fx') ? 'functionalCurrency' AND (expected_functional_pnl IS NULL OR expected_functional_fee IS NULL))
+        OR fx_evidence IS DISTINCT FROM (jsonb_build_object('pnl',expected_pnl_fx,'commission',expected_fee_fx)||
+          CASE WHEN (spec->'fx') ? 'functionalCurrency' THEN
+            jsonb_build_object('functionalPnl',expected_functional_pnl,'functionalCommission',expected_functional_fee) ELSE '{}' END)))
       OR (NOT spec ? 'fx' AND fx_evidence IS NOT NULL)
     UNION ALL SELECT 'allocation_mismatch',e.id FROM expected e LEFT JOIN vexel_live.allocations a ON a.fill_id=e.id
       WHERE a.customer_lots IS DISTINCT FROM e.source_delta OR a.broker_lots IS DISTINCT FROM -e.source_delta
@@ -99,6 +107,7 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     coalesce((SELECT jsonb_agg(jsonb_build_object('positionId',position_id,'quantity',trim_scale(quantity)::text,
       'openPrice',trim_scale(open_price)::text,'quoteId',quote_id,'pnl',trim_scale(pnl)::text,
       'originalPnl',trim_scale(original_pnl)::text,'profitCurrency',spec->>'profitCurrency','conversion',conversion,
+      'functionalConversion',functional_conversion,
       'status',CASE WHEN original_pnl IS NOT NULL AND pnl IS NULL THEN 'fx_unavailable'
         WHEN pnl IS NULL THEN 'valuation_unavailable' ELSE 'current' END) ORDER BY position_id) FROM open_marks),'[]') AS positions,
     coalesce((SELECT jsonb_agg(to_jsonb(exposure) ORDER BY instrument_id) FROM (

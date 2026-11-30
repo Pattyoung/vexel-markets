@@ -60,7 +60,7 @@ The controlled staging gateway now connects the customer terminal to the shared 
 | Implemented and tested | Isolated market orders, requotes and partial/full closures with independent reconciliation. Existing demo regression and staged browser workflow. |
 | Implemented, broader verification pending | Staging limit, stop and stop-limit on both sides, position protection and its durable watermark, and versioned margin warnings and stop-out eligibility. |
 | Implemented in isolated staging | Multi-instrument valuation and execution for instruments sharing account currency, with opt-in risk versions, reconciled portfolio marks and fail-closed admission. |
-| Implemented in isolated staging | Governed direct, inverse and two-leg FX conversion for linear-CFD settlement, commissions, and valuation. Immutable settlement evidence and source-driven reconciliation cover USD and EUR account workflows. |
+| Implemented in isolated staging | Governed direct, inverse and two-leg FX conversion for linear-CFD settlement, commissions, and valuation. Immutable settlement evidence and source-driven reconciliation cover USD and EUR accounts with an optional GBP functional reporting translation. |
 | Incomplete | Functional-currency books, FX clearing and correction workflows, portfolio-wide liquidation and maintenance margin, protection-triggered requotes, financing, and Operations automation dashboards. |
 | Disabled by release gate | Commercial orders, commercial pricing and funding. No demo or staging fixture can acquire commercial authority. |
 

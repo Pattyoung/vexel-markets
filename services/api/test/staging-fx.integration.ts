@@ -14,14 +14,15 @@ test.each([
   try {
     const email="staging-fx@example.test",password="stage-only-passphrase",secondary=fixture.secondary!;
     let access="";
-    async function call(path:string,body?:object,key=randomUUID()) {
+    async function call(path:string,body?:object,key=randomUUID(),expectedStatus?:number) {
       const response=await fetch("http://127.0.0.1:"+fixture.port+"/v1/live/"+path,{
         method:body ? "POST" : "GET",headers:{Authorization:"Bearer "+access,
           ...(body ? {"Content-Type":"application/json","Idempotency-Key":key} : {})},
         body:body ? JSON.stringify(body) : undefined,
       });
       const result=await response.json();
-      expect({status:response.ok,result:response.ok ? undefined : result}).toEqual({status:true,result:undefined});
+      if (expectedStatus) expect(response.status).toBe(expectedStatus);
+      else expect({status:response.ok,result:response.ok ? undefined : result}).toEqual({status:true,result:undefined});
       return result;
     }
     await call("auth/register",{email,password});
@@ -34,6 +35,7 @@ test.each([
     const sell={type:"market",instrument:secondary.instrument,quote:second,side:"sell",lots:"1",price:"200"};
     expect(await call(account+"/orders",buy)).toMatchObject({status:"rejected",reason:"fx_conversion_unavailable"});
     await fixture.fxPair("EUR","USD","1.10","1.11");
+    await fixture.fxPair("EUR","GBP","0.85","0.86");
     await fixture.fxPair("EUR","JPY","156","157",true);
     expect(await call(account+"/orders",sell)).toMatchObject({status:"rejected",reason:"fx_conversion_unavailable"});
     await fixture.owner.query(`INSERT INTO vexel_live.fx_observations
@@ -53,6 +55,20 @@ test.each([
       ])});
     const partial={instrument:fixture.instrument,quote:closeQuote,positionId:opened.positionId,side:"sell",lots:"0.5",price:"101"};
     const key=randomUUID();
+    await fixture.owner.query(`CREATE FUNCTION vexel_live.test_interrupt_fx() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.kind='pnl' THEN RAISE EXCEPTION 'test-only accounting interruption'; END IF; RETURN NEW; END
+    $$;
+    CREATE TRIGGER test_interrupt_fx BEFORE INSERT ON vexel_live.journals
+      FOR EACH ROW EXECUTE FUNCTION vexel_live.test_interrupt_fx()`);
+    try {
+      await call(account+"/close",partial,key,503);
+      const {rows:[counts]}=await fixture.owner.query(`SELECT
+        (SELECT count(*)::int FROM vexel_live.fills) AS fills,
+        (SELECT count(*)::int FROM vexel_live.orders WHERE request_key=$1) AS interrupted`,[key]);
+      expect(counts).toEqual({fills:2,interrupted:0});
+    } finally {
+      await fixture.owner.query("DROP TRIGGER test_interrupt_fx ON vexel_live.journals");
+    }
     const partialResult=await call(account+"/close",partial,key);
     expect(partialResult.status).toBe("filled");
     expect(await call(account+"/close",partial,key)).toEqual(partialResult);
@@ -61,11 +77,12 @@ test.each([
       side:"buy",lots:"1",price:"201.02"})).toMatchObject({status:"filled"});
     const history=(await call(account+"/history")).rows;
     expect(history).toEqual(expect.arrayContaining([
-      expect.objectContaining({fx_evidence:{pnl:expect.objectContaining({sourceAmount:"49",amount:terms.primaryPnl,
-        legs:[expect.objectContaining({side:terms.currency==="USD" ? "bid" : "ask"})]}),commission:expect.anything()}}),
-      expect.objectContaining({fx_evidence:{pnl:expect.objectContaining({sourceAmount:"-102",amount:terms.secondaryPnl,
+      expect.objectContaining({fx_evidence:expect.objectContaining({pnl:expect.objectContaining({sourceAmount:"49",amount:terms.primaryPnl,
+        legs:[expect.objectContaining({side:terms.currency==="USD" ? "bid" : "ask"})]}),commission:expect.anything(),
+        functionalPnl:expect.objectContaining({currency:"GBP",amount:terms.currency==="USD" ? "41.65" : "37.523"})})}),
+      expect.objectContaining({fx_evidence:expect.objectContaining({pnl:expect.objectContaining({sourceAmount:"-102",amount:terms.secondaryPnl,
         path:terms.currency==="USD" ? ["JPY","EUR","USD"] : ["JPY","EUR"]}),
-        commission:expect.objectContaining({amount:"-"+terms.fee})}}),
+        commission:expect.objectContaining({amount:"-"+terms.fee})})}),
     ]));
     const client=await fixture.owner.connect();
     try {

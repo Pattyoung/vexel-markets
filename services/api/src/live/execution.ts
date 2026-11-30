@@ -232,18 +232,24 @@ export class LiveExecution {
         SELECT CASE WHEN $19 THEN vexel_live.convert_fx($16,pnl,$17,$20,$7,cutoff) END AS pnl_fx,
           CASE WHEN $19 THEN vexel_live.convert_fx($16,-fee,$18,$20,$7,cutoff) END AS fee_fx,
           CASE WHEN $19 AND $3::uuid IS NULL THEN vexel_live.convert_fx($16,spread,$17,$20,$7,cutoff) END AS spread_fx,
+          CASE WHEN $19 THEN vexel_live.functional_fx($16,pnl,$17,cutoff) END AS functional_pnl,
+          CASE WHEN $19 THEN vexel_live.functional_fx($16,-fee,$18,cutoff) END AS functional_fee,
           pnl,fee,spread,cutoff FROM original
       ), settled AS (
         SELECT CASE WHEN $19 THEN (pnl_fx->>'amount')::numeric ELSE round(pnl,$7) END AS pnl,
           CASE WHEN $19 THEN abs((fee_fx->>'amount')::numeric) ELSE round(fee,$7) END AS fee,
           CASE WHEN $19 THEN (spread_fx->>'amount')::numeric ELSE spread END AS spread,
-          cutoff,pnl_fx,fee_fx FROM converted
+          cutoff,pnl_fx,fee_fx,functional_pnl,functional_fee FROM converted
       )
       SELECT trim_scale(CASE WHEN s.position_id IS NULL THEN round($4::numeric*$6::numeric,$7)
         ELSE round(abs(s.remaining + CASE WHEN s.remaining>0 THEN -$4::numeric ELSE $4::numeric END)*$6::numeric,$7) END)::text AS margin,
         trim_scale(x.pnl)::text AS pnl,trim_scale(x.fee)::text AS fee,
-        x.cutoff::text AS "fxAt",jsonb_build_object('pnl',x.pnl_fx,'commission',x.fee_fx) AS "fxEvidence",
-        (x.pnl IS NOT NULL AND x.fee IS NOT NULL AND (s.position_id IS NOT NULL OR x.spread IS NOT NULL)) AS fx_available,
+        x.cutoff::text AS "fxAt",(jsonb_build_object('pnl',x.pnl_fx,'commission',x.fee_fx)||
+          CASE WHEN ($9::jsonb->'fx') ? 'functionalCurrency' THEN
+            jsonb_build_object('functionalPnl',x.functional_pnl,'functionalCommission',x.functional_fee) ELSE '{}' END) AS "fxEvidence",
+        (x.pnl IS NOT NULL AND x.fee IS NOT NULL AND (s.position_id IS NOT NULL OR x.spread IS NOT NULL)
+          AND (NOT coalesce(($9::jsonb->'fx') ? 'functionalCurrency',false)
+            OR (x.functional_pnl IS NOT NULL AND x.functional_fee IS NOT NULL))) AS fx_available,
         (x.pnl IS NOT NULL AND x.fee <= $10::numeric+$13::numeric+
           CASE WHEN s.position_id IS NULL THEN -t.used-round($4::numeric*$6::numeric,$7)
             +x.spread ELSE 0 END

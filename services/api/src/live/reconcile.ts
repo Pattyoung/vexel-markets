@@ -39,6 +39,28 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
   ), financing AS (
     SELECT a.id,a.evidence AS actual,vexel_live.financing_evidence(a.batch_id,a.position_id) AS expected
     FROM vexel_live.financing_accruals a JOIN vexel_live.financing_postings p ON p.accrual_id=a.id WHERE a.account_id=$1
+  ), reservation_evidence AS (
+    SELECT i.id,i.instrument_id,origin.evidence->'policies'->>'risk_policy_id' AS policy_id,
+      latest.evidence->'terms'->>'lots' AS lots
+    FROM vexel_live.staging_instructions i
+    JOIN LATERAL (SELECT h.evidence FROM vexel_live.staging_instruction_history h
+      WHERE h.instruction_id=i.id AND h.decision='placed' ORDER BY h.recorded_at,h.id LIMIT 1) origin ON true
+    JOIN LATERAL (SELECT h.decision,h.evidence FROM vexel_live.staging_instruction_history h
+      WHERE h.instruction_id=i.id ORDER BY h.recorded_at DESC,h.id DESC LIMIT 1) latest ON true
+    WHERE i.account_id=$1 AND origin.evidence->>'kind'<>'protection'
+      AND (latest.decision IN ('placed','amended') OR latest.evidence->>'state' IN ('working','armed'))
+  ), expected_reservations AS (
+    SELECT e.id,e.instrument_id,r.id AS policy_id,e.lots::numeric,
+      round(e.lots::numeric*(r.terms->>'marginPerLot')::numeric,c.precision) AS amount
+    FROM reservation_evidence e JOIN vexel_live.trading_versions r ON r.id::text=e.policy_id AND r.kind='risk'
+    JOIN vexel_live.account_books b ON b.account_id=$1 JOIN vexel_live.charts c ON c.id=b.chart_id
+    WHERE r.terms->>'pendingMargin'='reserve_fixed_v1'
+  ), actual_reservations AS (
+    SELECT instruction_id,instrument_id,risk_policy_id,lots,amount
+    FROM vexel_live.pending_margin_reservations WHERE account_id=$1
+  ), reservation_differences AS (
+    (SELECT * FROM expected_reservations EXCEPT ALL SELECT * FROM actual_reservations)
+    UNION ALL (SELECT * FROM actual_reservations EXCEPT ALL SELECT * FROM expected_reservations)
   ), expected_exposures AS (
     SELECT r.* FROM expected f CROSS JOIN LATERAL vexel_live.fx_recognition(f.id) r
   ), actual_exposures AS (
@@ -166,6 +188,7 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     UNION ALL SELECT 'financing_evidence_mismatch',id FROM financing WHERE expected IS NULL OR actual IS DISTINCT FROM expected
     UNION ALL SELECT 'functional_financing_posting_mismatch',id FROM functional_financing_differences
     UNION ALL SELECT 'functional_trade_posting_mismatch',event_id FROM functional_trade_differences
+    UNION ALL SELECT DISTINCT 'pending_margin_reservation_mismatch',id FROM reservation_differences
     UNION ALL SELECT 'fx_exposure_mismatch',id FROM exposure_differences
     UNION ALL SELECT 'fx_clearing_posting_mismatch',id FROM fx_journal_differences
     UNION ALL SELECT 'fx_settlement_mismatch',s.id FROM settlement_source s

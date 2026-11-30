@@ -2,6 +2,7 @@ import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 import { stagingTerminal } from "../src/live/staging-http";
 import { browserStaging } from "./staging-browser-fixture";
+import { reconcileLiveAccount } from "../src/live/reconcile";
 
 jest.setTimeout(90000);
 
@@ -33,6 +34,14 @@ test("serializes pending account capacity and liquidates multiple instruments in
     ]);
     expect([left.status,right.status]).toEqual(["working","working"]);
     expect((await call(a+"/valuation")).valuation).toMatchObject({pendingMargin:"1000",availableMargin:"0"});
+    const db=await f.owner.connect();
+    try {
+      await db.query("BEGIN");
+      await db.query(`UPDATE vexel_live.staging_instructions SET terms=jsonb_set(terms,'{lots}','"4"') WHERE id=$1`,[left.id]);
+      expect(await reconcileLiveAccount(db,f.account)).toMatchObject({reconciled:false,exceptions:expect.arrayContaining([
+        {kind:"pending_margin_reservation_mismatch",source_id:left.id},
+      ])});
+    } finally {await db.query("ROLLBACK");db.release();}
     const blocked=await call(a+"/orders",{type:"market",instrument:f.instrument,quote:firstQuote,side:"buy",lots:"1",price:"100.02"});
     expect(blocked).toMatchObject({status:"rejected",reason:"pending_margin_reserved"});
     for(const order of [left,right]) {

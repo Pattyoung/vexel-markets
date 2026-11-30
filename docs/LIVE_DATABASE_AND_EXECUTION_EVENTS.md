@@ -98,4 +98,6 @@ Migration 019 adds audited `reject` (Finance) and `cancel` (the Operations reque
 
 A staging risk version can opt into `pendingMargin=reserve_fixed_v1`. Working and armed instructions reserve margin from their pinned risk versions. The hold is released with a cancellation, expiry, rejection or fill. Activation excludes only its own hold and rechecks current equity, FX, commissions and execution evidence. The account response shows free margin and available margin after holds. Reviewed specifications can opt into `exposureModel=base_quote_v1` for signed position notionals. If any open position cannot be valued under that model, aggregate currency exposure is unavailable.
 
+Reconciliation reconstructs active reservations from immutable instruction history and compares them with the working-order projection. A mismatch is surfaced as an exception and blocks admission.
+
 Multi-instrument stop-out requires a shared `portfolioLiquidation` identifier and matching liquidation settings across every applicable risk version. Instrument locks follow the account lock in UUID order. Each iteration closes one selected position or approved quantity through the existing writer. A committed close wakes reevaluation. Incompatible policies and unavailable governed marks block liquidation.

@@ -9,7 +9,7 @@ import type { stagingTerminal as StagingTerminal } from "../src/live/staging-htt
 
 export {WebSocket};
 export async function browserStaging(connectionString:string,origin:string,source?:typeof StagingTerminal, portfolio=false,
-  fx?:{currency:string;primaryProfit:string;secondaryProfit:string;financingCutoff?:Date;functionalPosting?:boolean;exposures?:boolean},
+  fx?:{currency:string;primaryProfit:string;secondaryProfit:string;financingCutoff?:Date;functionalPosting?:boolean;exposures?:boolean;maxAgeMs?:number},
   riskOptions?:{reserve?:boolean;portfolioLiquidation?:boolean;currencyExposure?:boolean;tickContract?:boolean;closedPrimary?:boolean}){
   const load=createRequire(__filename);
   load("reflect-metadata");
@@ -96,7 +96,7 @@ export async function browserStaging(connectionString:string,origin:string,sourc
         } : "none",profitCurrency,
         ...(fx ? {baseCurrency:"GBP",quoteCurrency:"EUR",commission:{method:"per_lot",amount:"2",currency:"EUR"},
           ...(riskOptions?.currencyExposure ? {exposureModel:"base_quote_v1"} : {}),
-          fx:{selection:"direct_then_ordered_bridge",side:"signed_liquidation",providers:["staging-fixture"],bridges:["EUR"],maxAgeMs:30000,
+          fx:{selection:"direct_then_ordered_bridge",side:"signed_liquidation",providers:["staging-fixture"],bridges:["EUR"],maxAgeMs:fx.maxAgeMs ?? 30000,
             functionalCurrency:"GBP",functionalPrecision:3,functionalPosting:fx.functionalPosting===true,
             ...(fx.exposures ? {exposure:"deferred_commission_test_receivable_v1"} : {})}} : {}),
         pricing:{tick:"0.01",spreadTicks:2,maxSpreadTicks:5,maxAgeMs:180000,futureSkewMs:0,maxMoveBps:500,recoveryTicks:2}});

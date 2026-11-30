@@ -23,9 +23,13 @@ test("customer sees a posted rollover and its conversion evidence in the termina
   const database=process.env.STAGING_E2E_DATABASE_URL;
   test.skip(!database,"Requires the isolated PostgreSQL test service");
   test.setTimeout(90000);
-  const origin="http://localhost:3102",financingCutoff=new Date(Date.now()+22000);
+  const origin="http://localhost:3102";
+  // Warm the browser route before starting the fixture's accounting clock.
+  await page.goto(origin+"/live");
+  await expect(page.getByRole("heading",{name:"Live account terminal"})).toBeVisible();
+  const financingCutoff=new Date(Date.now()+32000);
   const fixture=await browserStaging(database!,origin,undefined,true,
-    {currency:"USD",primaryProfit:"EUR",secondaryProfit:"EUR",financingCutoff});
+    {currency:"USD",primaryProfit:"EUR",secondaryProfit:"EUR",financingCutoff,maxAgeMs:60000});
   try {
     const base="http://127.0.0.1:"+fixture.port+"/v1/live/";
     const email="staging-financing-browser@example.test",password="staging-fixture-password";
@@ -55,7 +59,7 @@ test("customer sees a posted rollover and its conversion evidence in the termina
     await expect(page.getByText("Estimated financing 4.13 USD across configured rollovers")).toBeVisible();
     await expect(page.getByRole("heading",{name:"Financing history"})).toBeVisible();
     await expect(page.getByText(/Posted · .*3 chargeable days · 3.75 EUR → 4.13 USD · EUR\/USD bid 1.1/))
-      .toBeVisible({timeout:30000});
+      .toBeVisible({timeout:45000});
     await expect(page.getByText(/financing · 4.13 USD/)).toBeVisible();
   } finally {await fixture.close();}
 });

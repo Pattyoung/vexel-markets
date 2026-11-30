@@ -1,5 +1,59 @@
-import { expect,test } from "@playwright/test";
+import { expect,test,type Page } from "@playwright/test";
 import { browserStaging,WebSocket } from "../../services/api/test/staging-browser-fixture";
+
+async function connectTerminal(page:Page,port:number,origin:string){
+  await page.route("**/v1/live/**",async route=>{
+    const url=new URL(route.request().url());
+    const response=await route.fetch({url:"http://127.0.0.1:"+port+url.pathname+url.search});
+    await route.fulfill({response});
+  });
+  await page.routeWebSocket("**/v1/live/stream",route=>{
+    const socket=new WebSocket("ws://127.0.0.1:"+port+"/v1/live/stream",{origin});
+    const queue:(string|Buffer)[]=[];
+    route.onMessage(message=>{if(socket.readyState===WebSocket.OPEN)socket.send(message);else queue.push(message);});
+    route.onClose(()=>{if(socket.readyState===WebSocket.OPEN || socket.readyState===WebSocket.CONNECTING) socket.close();});
+    socket.once("open",()=>{for(const message of queue)socket.send(message);});
+    socket.on("message",message=>route.send(message.toString()));
+    socket.on("close",code=>route.close({code:code===1006 ? 1011 : code}));
+    socket.on("error",()=>route.close({code:1011}));
+  });
+}
+
+test("customer sees a posted rollover and its conversion evidence in the terminal",async({page,request})=>{
+  const database=process.env.STAGING_E2E_DATABASE_URL;
+  test.skip(!database,"Requires the isolated PostgreSQL test service");
+  test.setTimeout(90000);
+  const origin="http://localhost:3102",financingCutoff=new Date(Date.now()+16000);
+  const fixture=await browserStaging(database!,origin,undefined,true,
+    {currency:"USD",primaryProfit:"EUR",secondaryProfit:"EUR",financingCutoff});
+  try {
+    const base="http://127.0.0.1:"+fixture.port+"/v1/live/";
+    const email="staging-financing-browser@example.test",password="staging-fixture-password";
+    expect((await request.post(base+"auth/register",{data:{email,password}})).status()).toBe(202);
+    expect((await request.post(base+"auth/verify",{data:{token:fixture.challenge(),password}})).status()).toBe(200);
+    await fixture.fund(email);
+    await fixture.fxPair("EUR","USD","1.10","1.11");
+    await fixture.fxPair("EUR","GBP","0.85","0.86");
+    const quote=await fixture.quote("100","100.02");
+    const session=await (await request.post(base+"auth/login",{data:{email,password}})).json();
+    const opened=await request.post(base+"accounts/"+fixture.account+"/orders",{
+      headers:{Authorization:"Bearer "+session.accessToken,"Idempotency-Key":"staging-browser-financing-open"},
+      data:{type:"market",instrument:fixture.instrument,quote,lots:"1",side:"buy",price:"100.02"},
+    });
+    expect(await opened.json()).toMatchObject({status:"filled"});
+    await connectTerminal(page,fixture.port,origin);
+    await page.goto(origin+"/live");
+    await page.getByLabel("Email",{exact:true}).fill(email);
+    await page.getByLabel("Password",{exact:true}).fill(password);
+    await page.getByRole("combobox",{name:"Action",exact:true}).selectOption("login");
+    await page.getByRole("button",{name:"Continue"}).click();
+    await page.getByLabel("Trading account").selectOption(fixture.account);
+    await expect(page.getByRole("heading",{name:"Financing history"})).toBeVisible();
+    await expect(page.getByText(/Posted · .*3 chargeable days · 3.75 EUR → 4.13 USD · EUR\/USD bid 1.1/))
+      .toBeVisible({timeout:30000});
+    await expect(page.getByText(/financing · 4.13 USD/)).toBeVisible();
+  } finally {await fixture.close();}
+});
 
 test("customer submits a reconciled staging trade from the terminal",async({page})=>{
   const database=process.env.STAGING_E2E_DATABASE_URL;
@@ -10,21 +64,7 @@ test("customer submits a reconciled staging trade from the terminal",async({page
   const fixture=await browserStaging(database!,origin);
   const email="staging-browser@example.test",password="staging-fixture-password";
   try {
-    await page.route("**/v1/live/**",async route=>{
-      const url=new URL(route.request().url());
-      const response=await route.fetch({url:"http://127.0.0.1:"+fixture.port+url.pathname+url.search});
-      await route.fulfill({response});
-    });
-    await page.routeWebSocket("**/v1/live/stream",route=>{
-      const socket=new WebSocket("ws://127.0.0.1:"+fixture.port+"/v1/live/stream",{origin});
-      const queue:(string|Buffer)[]=[];
-      route.onMessage(message=>{if(socket.readyState===WebSocket.OPEN)socket.send(message);else queue.push(message);});
-      route.onClose(()=>{if(socket.readyState===WebSocket.OPEN || socket.readyState===WebSocket.CONNECTING) socket.close();});
-      socket.once("open",()=>{for(const message of queue)socket.send(message);});
-      socket.on("message",message=>route.send(message.toString()));
-      socket.on("close",code=>route.close({code:code===1006 ? 1011 : code}));
-      socket.on("error",()=>route.close({code:1011}));
-    });
+    await connectTerminal(page,fixture.port,origin);
     await page.goto(origin+"/live");
     const action=page.getByRole("combobox",{name:"Action",exact:true});
     await page.getByLabel("Email",{exact:true}).fill(email);

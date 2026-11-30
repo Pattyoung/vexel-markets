@@ -73,6 +73,22 @@ export class FxExposure {
     } finally {client.release(discard);}
   }
 
+  async dispose(id:string,actor:string,decision:"rejected"|"cancelled",reason:string,correlation:string) {
+    try {
+      await this.pool.query(`WITH recorded AS (
+        INSERT INTO vexel_live.fx_settlement_dispositions(request_id,actor,decision,reason) VALUES($1,$2,$3,$4)
+        ON CONFLICT(request_id) DO NOTHING RETURNING *
+      ) INSERT INTO vexel_live.audit_outbox(event_id,kind,actor,correlation,evidence)
+        SELECT request_id,'staging.fx.'||decision||'.v1',actor,$5,
+          jsonb_build_object('requestId',request_id,'reason',reason) FROM recorded`,[id,actor,decision,reason,correlation]);
+      return Boolean((await this.pool.query(`SELECT 1 FROM vexel_live.fx_settlement_dispositions
+        WHERE request_id=$1 AND actor=$2 AND decision=$3 AND reason=$4`,[id,actor,decision,reason])).rowCount);
+    } catch(error) {
+      if ((error as {code?:string}).code==="P0001") return false;
+      throw error;
+    }
+  }
+
   async inspect(account:string,actor:string,reason:string,correlation:string) {
     await this.audit("staging.fx.inspected.v1",actor,correlation,{accountId:account,reason});
     return (await this.pool.query(`SELECT e.id,e.source_journal,e.specification_id,e.currency,e.recognized_at,e.recognition,
@@ -84,9 +100,12 @@ export class FxExposure {
       FROM vexel_live.fx_exposures e JOIN vexel_live.journals j ON j.id=e.source_journal
       CROSS JOIN LATERAL (SELECT sum(r.original) FILTER(WHERE f.id IS NOT NULL) AS original,sum(f.carrying) AS carrying,
         sum(f.value-f.carrying) AS realized,coalesce(jsonb_agg(jsonb_build_object('id',r.id,'reason',r.reason,
-          'original',r.original::text,'cutoff',f.cutoff,'carrying',f.carrying::text,'value',f.value::text,'evidence',f.evidence)
+          'original',r.original::text,'cutoff',f.cutoff,'carrying',f.carrying::text,'value',f.value::text,'evidence',f.evidence,
+          'status',coalesce(d.decision,CASE WHEN f.id IS NOT NULL THEN 'settled' ELSE 'requested' END),
+          'disposition',CASE WHEN d.request_id IS NOT NULL THEN to_jsonb(d) END)
           ORDER BY r.created_at),'[]') AS history
         FROM vexel_live.fx_settlement_requests r LEFT JOIN vexel_live.fx_settlements f ON f.id=r.id
+        LEFT JOIN vexel_live.fx_settlement_dispositions d ON d.request_id=r.id
         WHERE r.exposure_id=e.id) s
       WHERE e.account_id=$1 ORDER BY e.recognized_at DESC,e.id LIMIT 100`,[account])).rows;
   }

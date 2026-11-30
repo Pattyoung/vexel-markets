@@ -96,6 +96,8 @@ test("customer submits a reconciled staging trade from the terminal",async({page
     await expect(page.getByRole("button",{name:"Submit test market order"})).toBeDisabled();
     await page.getByLabel("Volume (lots)").fill("1");
     await expect(page.getByText(/Estimated margin 100 USD · Commission 2/)).toBeVisible();
+    await expect(page.getByText("Projected equity 996 · Used margin 100 · Available margin 896")).toBeVisible();
+    await expect(page.getByText("Pending margin 0 · Available margin 1000")).toBeVisible();
     await page.getByRole("button",{name:"Use displayed test quote"}).click();
     await fixture.quote("101","101.02");
     await expect(page.getByText(/Test executable 101 \/ 101.02/)).toBeVisible();

@@ -22,3 +22,4 @@ GRANT INSERT ON vexel_live.staging_risk_events TO vexel_staging_runtime;
 GRANT INSERT ON vexel_live.financing_batches,vexel_live.financing_accruals,vexel_live.financing_postings,
   vexel_live.financing_failures,vexel_live.functional_financing_journals TO vexel_staging_runtime;
 GRANT INSERT ON vexel_live.fx_exposures,vexel_live.fx_settlement_requests,vexel_live.fx_settlements TO vexel_staging_runtime;
+GRANT INSERT ON vexel_live.fx_settlement_dispositions TO vexel_staging_runtime;

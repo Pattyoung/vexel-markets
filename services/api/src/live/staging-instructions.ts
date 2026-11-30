@@ -3,6 +3,7 @@ import { createHash,randomUUID } from "node:crypto";
 import type { Pool,PoolClient } from "pg";
 import { triggerDecision,type InstructionKind,type TriggerTerms } from "../execution/triggers";
 import { atoms } from "../market/pricing";
+import { reconcileLiveAccount } from "./reconcile";
 import type { LiveExecution } from "./execution";
 
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -32,7 +33,7 @@ export class StagingInstructions {
 
   private async authority(client:PoolClient,instrument:string) {
     const {rows:[row]}=await client.query(`SELECT s.id AS specification_id,e.id AS execution_policy_id,r.id AS risk_policy_id,
-      t.id AS entitlement_id,s.terms AS specification,e.terms AS execution
+      t.id AS entitlement_id,s.terms AS specification,e.terms AS execution,r.terms AS risk
       FROM vexel_live.effective_trading_versions s JOIN vexel_live.effective_trading_versions e USING(instrument_id)
       JOIN vexel_live.effective_trading_versions r USING(instrument_id) JOIN vexel_live.effective_trading_versions t USING(instrument_id)
       WHERE s.instrument_id=$1 AND s.kind='specification' AND e.kind='execution' AND r.kind='risk' AND t.kind='test_entitlement'`,[instrument]);
@@ -81,9 +82,10 @@ export class StagingInstructions {
       const positionId=existing?.position_id ?? (text(body.positionId) || null);
       if (!uuid.test(instrument) || !kinds.includes(kind) || (positionId!==null && !uuid.test(positionId)) ||
         ((kind==="protection")!==(positionId!==null))) return reject("invalid_instruction");
-      await client.query("SELECT id FROM vexel_live.instruments WHERE id=$1 FOR UPDATE",[instrument]);
+      await lockStagingPortfolio(client,account,instrument);
       const authority=await this.authority(client,instrument);
-      const mark=(await this.marks(client)).find(q=>q.instrumentId===instrument);
+      const marks=await this.marks(client);
+      const mark=marks.find(q=>q.instrumentId===instrument);
       if (!authority || !mark) return reject("automation_authority_unavailable");
       const fields=["specification_id","execution_policy_id","risk_policy_id","entitlement_id"];
       if (existing && fields.some(field=>existing[field]!==authority[field])) return reject("instruction_policy_changed");
@@ -131,6 +133,28 @@ export class StagingInstructions {
           const value=text(body[name]), level=atoms(value);
           if (!level || level%tick) return reject("invalid_price_step");
           terms[name]=value;
+        }
+        if (authority.risk.pendingMargin==="reserve_fixed_v1") {
+          const risk=authority.risk;
+          if (![risk.marginPerLot,risk.maxAccountLots,risk.maxGrossLots].every(atoms)) return reject("margin_policy_unavailable");
+          const report=await reconcileLiveAccount(client,account,marks.map(q=>q.quoteId));
+          if (!report.reconciled || report.equity===null) return reject("portfolio_valuation_unavailable");
+          const {rows:[capacity]}=await client.query(`WITH pending AS (
+            SELECT coalesce(sum(amount) FILTER(WHERE account_id=$1),0) AS reserved,
+              coalesce(sum(lots) FILTER(WHERE account_id=$1 AND instrument_id=$2),0) AS account_lots,
+              coalesce(sum(lots) FILTER(WHERE instrument_id=$2),0) AS gross_lots
+            FROM vexel_live.pending_margin_reservations WHERE instruction_id IS DISTINCT FROM $3::uuid
+              AND (account_id=$1 OR instrument_id=$2)
+          ), open AS (
+            SELECT coalesce(sum(abs(remaining)) FILTER(WHERE account_id=$1),0) AS account_lots,
+              coalesce(sum(abs(remaining)),0) AS gross_lots FROM vexel_live.positions WHERE instrument_id=$2
+          ) SELECT $4::numeric-$5::numeric-p.reserved>=round($6::numeric*$7::numeric,c.precision) AS funded,
+              p.account_lots+o.account_lots+$6::numeric<=$8::numeric AND p.gross_lots+o.gross_lots+$6::numeric<=$9::numeric AS exposure
+          FROM pending p CROSS JOIN open o JOIN vexel_live.account_books b ON b.account_id=$1
+          JOIN vexel_live.charts c ON c.id=b.chart_id AND c.active_window @> clock_timestamp()`,
+          [account,instrument,existing?.id ?? null,report.equity,report.usedMargin,lots,risk.marginPerLot,risk.maxAccountLots,risk.maxGrossLots]);
+          if (!capacity?.funded) return reject("insufficient_pending_margin");
+          if (!capacity.exposure) return reject("pending_exposure_limit");
         }
       }
       const instruction=existing?.id ?? randomUUID();
@@ -232,7 +256,7 @@ export class StagingInstructions {
         lots=position.lots;
       }
       const result=await this.execution.executeInstruction(client,actor,{account,instrument:row.instrument_id,quote:event.id,price,
-        lots,side:row.side,positionId:row.position_id ?? undefined,requestKey:"instruction_"+id});
+        lots,side:row.side,positionId:row.position_id ?? undefined,requestKey:"instruction_"+id},id);
       const reason="reason" in result ? result.reason : "execution_blocked";
       return update(result.status==="filled" ? "filled" : "rejected",result.status==="filled" ? decision.reason : reason,
         row.terms,event.sequence,event.id,"orderId" in result ? result.orderId : undefined);

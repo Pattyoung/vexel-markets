@@ -110,6 +110,7 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     SELECT DISTINCT ON (position_id) * FROM expected ORDER BY position_id,version DESC
   ), marked AS (
     SELECT p.position_id,p.instrument_id,i.asset_class,p.open_price,p.quantity,q.id AS quote_id,p.spec,p.specification_id,p.currency,p.precision,
+      p.contract_size,CASE WHEN p.quantity>0 THEN q.bid ELSE q.ask END AS mark_price,
       CASE WHEN t.id IS NOT NULL AND q.valid_until>clock_timestamp() AND q.spread_version_id=p.specification_id
         AND ($2::uuid[] IS NULL OR q.id=ANY($2))
         AND q.source_at<=q.received_at AND q.received_at<=clock_timestamp()
@@ -130,6 +131,20 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
   ), open_marks AS (
     SELECT *,CASE WHEN spec ? 'fx' THEN (conversion->>'amount')::numeric ELSE round(original_pnl,precision) END AS pnl
     FROM converted_marks
+  ), currency_legs AS (
+    SELECT m.position_id,l.currency,l.units
+    FROM open_marks m CROSS JOIN LATERAL (VALUES
+      (m.spec->>'baseCurrency',m.quantity*m.contract_size),
+      (m.spec->>'quoteCurrency',-m.quantity*m.contract_size*m.mark_price)
+    ) l(currency,units)
+    WHERE m.pnl IS NOT NULL AND m.spec->>'exposureModel'='base_quote_v1'
+      AND m.spec->>'baseCurrency' ~ '^[A-Z]{3}$' AND m.spec->>'quoteCurrency' ~ '^[A-Z]{3}$'
+      AND m.spec->>'baseCurrency'<>m.spec->>'quoteCurrency'
+  ), currency_exposure AS (
+    SELECT currency,trim_scale(sum(units))::text AS net,trim_scale(sum(abs(units)))::text AS gross,
+      trim_scale(coalesce(sum(units) FILTER(WHERE units>0),0))::text AS "long",
+      trim_scale(coalesce(-sum(units) FILTER(WHERE units<0),0))::text AS "short"
+    FROM currency_legs GROUP BY currency
   ), exceptions AS (
     SELECT 'fill_mismatch' AS kind,id AS source_id FROM expected
       WHERE (price,delta,remaining,margin,pnl,commission,version)
@@ -183,6 +198,7 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
         AND (SELECT sum(h.delta) FROM vexel_live.fills h WHERE h.position_id=f.position_id AND h.executed_at<b.cutoff)<>0
     ),'[]') AS "financingPending",
     trim_scale(coalesce((SELECT sum(expected_margin) FROM current_positions),0))::text AS "usedMargin",
+    trim_scale(coalesce((SELECT sum(amount) FROM vexel_live.pending_margin_reservations WHERE account_id=$1),0))::text AS "pendingMargin",
     CASE WHEN NOT EXISTS(SELECT 1 FROM open_marks WHERE pnl IS NULL)
       THEN trim_scale(coalesce((SELECT sum(pnl) FROM open_marks),0))::text END AS "unrealizedPnl",
     coalesce((SELECT jsonb_agg(jsonb_build_object('positionId',position_id,'quantity',trim_scale(quantity)::text,
@@ -194,6 +210,8 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     coalesce((SELECT jsonb_agg(to_jsonb(exposure) ORDER BY instrument_id) FROM (
       SELECT instrument_id,asset_class,trim_scale(sum(quantity))::text AS net_lots,trim_scale(sum(abs(quantity)))::text AS gross_lots
       FROM open_marks GROUP BY instrument_id,asset_class) exposure),'[]') AS exposure,
+    CASE WHEN (SELECT count(DISTINCT position_id) FROM currency_legs)=(SELECT count(*) FROM open_marks)
+      THEN coalesce((SELECT jsonb_agg(to_jsonb(c) ORDER BY currency) FROM currency_exposure c),'[]') END AS "currencyExposure",
     coalesce((SELECT jsonb_agg(to_jsonb(exceptions) ORDER BY kind,source_id) FROM exceptions),'[]') AS exceptions,
     coalesce((SELECT jsonb_agg(r ORDER BY event_id,scope,kind) FROM (
       SELECT event_id,scope,kind,evidence->>'currency' AS currency,
@@ -203,8 +221,9 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
   const {residuals,...row}=rows[0];
   const equity=(await client.query(`SELECT trim_scale($1::numeric+$2::numeric)::text AS equity,
     trim_scale($1::numeric+$2::numeric-$3::numeric)::text AS "freeMargin",
+    trim_scale($1::numeric+$2::numeric-$3::numeric-$4::numeric)::text AS "availableMargin",
     CASE WHEN $3::numeric>0 THEN trim_scale(round(100*($1::numeric+$2::numeric)/$3::numeric,4))::text END AS "marginLevel"`,
-  [row.expectedBalance,row.unrealizedPnl,row.usedMargin])).rows[0];
+  [row.expectedBalance,row.unrealizedPnl,row.usedMargin,row.pendingMargin])).rows[0];
   const fxResiduals=includeResiduals ? {events:residuals.slice(0,250),totals:residuals.length<=250 ? sumFxResiduals(residuals) : null,
     truncated:residuals.length>250} : undefined;
   return {...row,...equity,reconciled:row.expectedBalance===row.actualBalance && !row.exceptions.length,...(fxResiduals ? {fxResiduals} : {})};

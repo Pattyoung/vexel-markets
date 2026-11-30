@@ -104,9 +104,9 @@ export class LiveCustomerApi {
         const report=await this.staging.inspectAccounting(account,actor.id,correlation,reason);
         reply(response,report ? 200 : 404,report ?? {status:"account_unavailable"});return true;
       }
-      const [,fxAction]=path.match(/^\/v1\/live\/operations\/staging-fx-exposure\/(inspect|preview|request|approve)$/) ?? [];
+      const [,fxAction]=path.match(/^\/v1\/live\/operations\/staging-fx-exposure\/(inspect|preview|request|approve|reject|cancel)$/) ?? [];
       if (fxAction && request.method==="POST" && this.staging) {
-        if (fxAction==="approve" ? actor.role!=="finance" : fxAction==="request" ? actor.role!=="operations" :
+        if (["approve","reject"].includes(fxAction) ? actor.role!=="finance" : ["request","cancel"].includes(fxAction) ? actor.role!=="operations" :
           actor.role!=="operations" && actor.role!=="finance") {reply(response,403,{status:"forbidden"});return true;}
         let body:Body;
         try {body=await read(request);} catch {reply(response,400,{status:"invalid_body"});return true;}
@@ -116,7 +116,7 @@ export class LiveCustomerApi {
           (fxAction==="inspect" && !uuid.test(account)) ||
           (["preview","request"].includes(fxAction) && (!uuid.test(exposure) || !/^\d{1,16}(?:\.\d{1,10})?$/.test(original)
             || !/[1-9]/.test(original))) ||
-          (["request","approve"].includes(fxAction) && !uuid.test(id)) ||
+          (["request","approve","reject","cancel"].includes(fxAction) && !uuid.test(id)) ||
           (fxAction==="approve" && !/^[a-f0-9]{64}$/.test(fingerprint))) {
           reply(response,400,{status:"invalid_request"});return true;
         }
@@ -127,7 +127,8 @@ export class LiveCustomerApi {
           reply(response,preview ? 200 : 409,preview ?? {status:"unavailable"});return true;
         }
         const accepted=fxAction==="request" ? await service.request(id,exposure,actor.id,reason,original) :
-          await service.approve(id,actor.id,reason,correlation,fingerprint);
+          fxAction==="approve" ? await service.approve(id,actor.id,reason,correlation,fingerprint) :
+            await service.dispose(id,actor.id,fxAction==="reject" ? "rejected" : "cancelled",reason,correlation);
         reply(response,accepted ? 200 : 409,{status:accepted ? "recorded" : "unavailable"});return true;
       }
       const [,controlled,action]=path.match(/^\/v1\/live\/operations\/reference\/([^/]+)\/(suspend|resume)$/) ?? [];

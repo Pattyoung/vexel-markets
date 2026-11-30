@@ -10,7 +10,8 @@ test.each([
   {currency:"USD",primaryProfit:"EUR",secondaryProfit:"JPY",primaryPnl:"53.9",secondaryPnl:"-0.73",fee:"2.22",balance:"1098.19"},
   {currency:"EUR",primaryProfit:"USD",secondaryProfit:"JPY",primaryPnl:"44.14",secondaryPnl:"-0.65",fee:"2",balance:"1079.63"},
 ])("settles and independently reconciles signed FX in a $currency account",async terms=>{
-  const fixture=await browserStaging(process.env.DATABASE_URL!,"http://localhost:3102",stagingTerminal,true,{...terms,functionalPosting:true});
+  const fixture=await browserStaging(process.env.DATABASE_URL!,"http://localhost:3102",stagingTerminal,true,
+    {...terms,functionalPosting:true},{currencyExposure:true});
   try {
     const email="staging-fx@example.test",password="stage-only-passphrase",secondary=fixture.secondary!;
     let access="";
@@ -49,6 +50,10 @@ test.each([
     const shortQuote=await secondary.quote("201","201.02");
     const {valuation}=await call(account+"/valuation");
     expect(valuation).toMatchObject({usedMargin:"200",commission:terms.currency==="USD" ? "4.44" : "4",reconciled:true,
+      currencyExposure:[
+        {currency:"EUR",net:"10002",gross:"30202",long:"20102",short:"10100"},
+        {currency:"GBP",net:"0",gross:"200",long:"100",short:"100"},
+      ],
       positions:expect.arrayContaining([
         expect.objectContaining({profitCurrency:terms.primaryProfit,originalPnl:"98"}),
         expect.objectContaining({profitCurrency:"JPY",originalPnl:"-102",pnl:terms.secondaryPnl}),

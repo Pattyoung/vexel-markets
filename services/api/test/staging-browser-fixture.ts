@@ -9,7 +9,8 @@ import type { stagingTerminal as StagingTerminal } from "../src/live/staging-htt
 
 export {WebSocket};
 export async function browserStaging(connectionString:string,origin:string,source?:typeof StagingTerminal, portfolio=false,
-  fx?:{currency:string;primaryProfit:string;secondaryProfit:string;financingCutoff?:Date;functionalPosting?:boolean;exposures?:boolean}){
+  fx?:{currency:string;primaryProfit:string;secondaryProfit:string;financingCutoff?:Date;functionalPosting?:boolean;exposures?:boolean},
+  riskOptions?:{reserve?:boolean;portfolioLiquidation?:boolean;currencyExposure?:boolean}){
   const load=createRequire(__filename);
   load("reflect-metadata");
   const stagingTerminal=source ?? (load("../dist/live/staging-http") as {stagingTerminal:typeof StagingTerminal}).stagingTerminal;
@@ -46,7 +47,7 @@ export async function browserStaging(connectionString:string,origin:string,sourc
         vexel_live.staging_instruction_history,vexel_live.staging_instruction_requests,vexel_live.staging_risk_events,
         vexel_live.financing_batches,vexel_live.financing_accruals,vexel_live.financing_postings,
         vexel_live.financing_failures,vexel_live.functional_financing_journals,
-        vexel_live.fx_exposures,vexel_live.fx_settlement_requests,vexel_live.fx_settlements TO ${role};
+        vexel_live.fx_exposures,vexel_live.fx_settlement_requests,vexel_live.fx_settlements,vexel_live.fx_settlement_dispositions TO ${role};
       GRANT UPDATE ON vexel_live.credentials,vexel_live.sessions,vexel_live.identity_challenges,vexel_live.identity_throttle,
         vexel_live.accounts,vexel_live.instruments,vexel_live.requote_offers,vexel_live.staging_instructions TO ${role};
       GRANT USAGE ON ALL SEQUENCES IN SCHEMA vexel_live TO ${role}`);
@@ -91,6 +92,7 @@ export async function browserStaging(connectionString:string,origin:string,sourc
           windows:[{business_date:fx.financingCutoff.toISOString().slice(0,10),cutoff:fx.financingCutoff.toISOString(),days:3}],
         } : "none",profitCurrency,
         ...(fx ? {baseCurrency:"GBP",quoteCurrency:"EUR",commission:{method:"per_lot",amount:"2",currency:"EUR"},
+          ...(riskOptions?.currencyExposure ? {exposureModel:"base_quote_v1"} : {}),
           fx:{selection:"direct_then_ordered_bridge",side:"signed_liquidation",providers:["staging-fixture"],bridges:["EUR"],maxAgeMs:30000,
             functionalCurrency:"GBP",functionalPrecision:3,functionalPosting:fx.functionalPosting===true,
             ...(fx.exposures ? {exposure:"deferred_commission_test_receivable_v1"} : {})}} : {}),
@@ -99,7 +101,9 @@ export async function browserStaging(connectionString:string,origin:string,sourc
         automation:"executable_side_v1",automationMaxAdverse:"0.1",protectionGap:"current_only"});
       await approve(id,"risk",{marginPerLot:"100",maxAccountLots:"5",maxGrossLots:"5",
         automation:"liquidation_v1",unavailableValuation:"hold",marginCallPercent:"1000",stopOutPercent:"800",
-        stagingLiquidation:portfolio ? "disabled" : "enabled",
+        stagingLiquidation:portfolio && !riskOptions?.portfolioLiquidation ? "disabled" : "enabled",
+        ...(riskOptions?.reserve ? {pendingMargin:"reserve_fixed_v1"} : {}),
+        ...(riskOptions?.portfolioLiquidation ? {portfolioLiquidation:"fixture-shared",marginCallPercent:"250",stopOutPercent:"200"} : {}),
         ...(portfolio ? {portfolio:fx ? "fx_v1" : "same_currency_v1",lotLimitScope:"instrument"} : {}),negativeEquity:"hold",liquidationPriority:"highest_margin",liquidationLots:"full"});
       let sequence=0;
       async function quote(bid:string,ask:string,expired=false){

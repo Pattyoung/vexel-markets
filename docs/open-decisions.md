@@ -41,3 +41,5 @@ Staging supports governed test-only FX and financing under reviewed specificatio
 Finance must specify the sources that prove a separately settled FX exposure, partial settlement allocation, realized gain/loss routing, residual realization scope and thresholds, and how approved adjustments enter open periods. Staging functional trade periods and read-only residual reports are implemented.
 
 The staging commission receivable uses explicit test contract authority and cumulative-proportion allocation. Finance still needs to approve commercial evidence sources, payable treatment, settlement suspense and FX clearing mappings, residual journals, and dated corrections. Funding, financing, and trading P&L do not create exposures automatically.
+
+Staging reservations hold pinned fixed margin and instrument lots. Risk and Finance still need approved pending-fee reserves, tiered and maintenance margin, leverage precedence, concentration limits and account-liability currency treatment. Multi-instrument stop-out requires matching opted-in policies. Commercial activation remains a separate decision.

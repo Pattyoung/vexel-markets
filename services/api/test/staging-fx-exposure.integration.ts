@@ -45,6 +45,18 @@ test("recognizes an approved commission receivable and clears it with partial se
     const input={exposureId,original:"1",reason};
     const preview=await call(base+"preview",input,f.operationsToken);
     expect(preview).toMatchObject({realized:"0.09",evidence:expect.objectContaining({amount:"0.95"})});
+    const rejectedId=randomUUID(),cancelledId=randomUUID();
+    for (const id of [rejectedId,cancelledId]) await call(base+"request",{...input,requestId:id},f.operationsToken);
+    await call(base+"reject",{requestId:rejectedId,reason},f.operationsToken,403);
+    await call(base+"reject",{requestId:rejectedId,reason},f.financeToken);
+    await call(base+"cancel",{requestId:cancelledId,reason},f.operationsToken);
+    for (const id of [rejectedId,cancelledId]) {
+      await call(base+"approve",{requestId:id,reason,approvalFingerprint:preview.approvalFingerprint},f.financeToken,409);
+    }
+    expect((await call(base+"inspect",report,f.financeToken)).rows[0].history).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:rejectedId,status:"rejected"}),
+      expect.objectContaining({id:cancelledId,status:"cancelled"}),
+    ]));
     const requestId=randomUUID(),approval={requestId,reason,approvalFingerprint:preview.approvalFingerprint};
     await call(base+"request",{...input,requestId},f.operationsToken);
     await call(base+"approve",approval,f.operationsToken,403);

@@ -6,6 +6,8 @@ The demo starts with one approved FX instrument, an approved sourced replay, vir
 
 ## Components and authority
 
+Isolated staging extends the authoritative writer with pinned pending-margin reservations and portfolio stop-out when active instruments share reviewed liquidation settings. The account lock serializes admission, amendment and liquidation. Instrument locks follow in UUID order. Staging FX settlement dispositions use an independent request lock and leave immutable audit evidence.
+
 | Component | Responsibility and trust boundary |
 | --- | --- |
 | Public website | Public product information, demo identification and entry links. No access to account or trading data. |

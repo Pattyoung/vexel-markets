@@ -64,7 +64,8 @@ The controlled staging gateway now connects the customer terminal to the shared 
 | Implemented in isolated staging | Calendar-governed financing accrual and posting, including customer, broker and functional financing journals, cutoff FX, and independent reconstruction. |
 | Implemented in isolated staging | Functional trade P&L and commissions with explicit period controls, FX residual reconstruction, and financing estimates based on configured cutoffs and currently governed rates. |
 | Implemented in isolated staging | Explicitly governed deferred commission receivable recognition, partial settlement, FX clearing and realized gains and losses, with separated Operations and Finance roles and independent reconciliation. |
-| Incomplete | Additional exposure sources, batch settlements, entity-wide functional trial balance and period controls, rounding realization, corrections, portfolio-wide liquidation, maintenance margin, protection-triggered requotes, and Operations automation dashboards. |
+| Implemented in isolated staging | FX settlement rejection and requester cancellation, opt-in fixed pending-margin reservations, portfolio projections and position currency notionals, and compatible-policy multi-instrument liquidation. |
+| Incomplete | Additional exposure sources, batch settlements, entity-wide functional trial balance and period controls, rounding realization, corrections, tiered and maintenance margin, leverage overrides, concentration limits, protection-triggered requotes, and Operations automation dashboards. |
 | Disabled by release gate | Commercial orders, commercial pricing and funding. No demo or staging fixture can acquire commercial authority. |
 
 See [isolated execution and evidence](LIVE_DATABASE_AND_EXECUTION_EVENTS.md).

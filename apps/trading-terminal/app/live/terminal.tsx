@@ -16,6 +16,8 @@ type Position={position_id:string;instrument_id:string;remaining:string;margin:s
 type Conversion={sourceAmount:string;sourceCurrency:string;amount:string;currency:string;
   legs:{base:string;quote:string;side:"bid"|"ask";rate:string;inverse:boolean}[]};
 type Valuation={actualBalance:string;equity:string|null;usedMargin:string;freeMargin:string|null;unrealizedPnl:string|null;marginLevel:string|null;
+  pendingMargin?:string;availableMargin?:string|null;
+  currencyExposure?:{currency:string;net:string;gross:string;long:string;short:string}[]|null;
   positions:{positionId:string;pnl:string|null;status:string;originalPnl?:string;profitCurrency?:string;conversion?:Conversion}[];
   lastValid?:{recordedAt:string;equity:string};risk?:{status:string}|null;
   lastLiquidation?:{outcome:{status:string;lots:string};recordedAt:string}|null};
@@ -70,7 +72,8 @@ export function LiveTerminal(){
   const [editing,setEditing]=useState<Instruction>();
   const [protection,setProtection]=useState<Position>();
   const [pinned,setPinned]=useState<TestQuote>();
-  const [estimate,setEstimate]=useState<{status:string;margin?:string;commission?:string;currency?:string;financing?:FinancingEstimate}>();
+  const [estimate,setEstimate]=useState<{status:string;margin?:string;commission?:string;currency?:string;financing?:FinancingEstimate;
+    portfolio?:{pendingMargin:string;projected:{equity:string;usedMargin:string;availableMargin:string}|null}}>();
   const [holdingDays,setHoldingDays]=useState("");
   const [closing,setClosing]=useState<Position>();
   const pending=useRef<{fingerprint:string;key:string;path:string;body:Record<string,string> }|undefined>(undefined);
@@ -219,6 +222,8 @@ export function LiveTerminal(){
           </select></label>
           <p>Balance {valuation?.actualBalance ?? account.balance} {account.currency} · Equity {valuation ? valuation.equity ?? "Unavailable" : account.equity ?? "Unavailable"}
             {" · "}Used margin {valuation?.usedMargin ?? account.used_margin} · Free margin {valuation ? valuation.freeMargin ?? "Unavailable" : account.free_margin ?? "Unavailable"}</p>
+          {valuation && <p>Pending margin {valuation.pendingMargin ?? "Unavailable"}
+            {" · "}Available margin {valuation.availableMargin ?? "Unavailable"}</p>}
           <p>Floating P&L {valuation?.unrealizedPnl ?? "Unavailable"} · Margin level {valuation?.marginLevel ? valuation.marginLevel+"%" : "Unavailable"}</p>
           {valuation?.risk && valuation.risk.status!=="healthy" && <p>Risk status {valuation.risk.status.replaceAll("_"," ")}</p>}
           {valuation?.lastLiquidation && <p>Last test liquidation {valuation.lastLiquidation.outcome.status} · {valuation.lastLiquidation.outcome.lots} lots</p>}
@@ -274,6 +279,9 @@ export function LiveTerminal(){
             {pinned && <p>Requested test quote {pinned.bid} / {pinned.ask}</p>}
             {estimate?.status==="invalid_volume" && <p role="alert">Volume is outside the instrument limits or increment.</p>}
             {estimate?.status==="estimated" && <p>Estimated margin {estimate.margin} {estimate.currency} · Commission {estimate.commission}</p>}
+            {estimate?.portfolio && (estimate.portfolio.projected ? <p>Projected equity {estimate.portfolio.projected.equity}
+              {" · "}Used margin {estimate.portfolio.projected.usedMargin} · Available margin {estimate.portfolio.projected.availableMargin}</p>
+              : <p>Projected portfolio valuation unavailable</p>)}
             {spec?.financingTerms && <p>Financing rates · Long {spec.financingTerms.longRate} · Short {spec.financingTerms.shortRate}
               {" · "}{spec.financingTerms.currency} · {spec.financingTerms.method.replaceAll("_"," ")} · {spec.financingTerms.timezone}</p>}
             {spec?.nextFinancing && <p>Next rollover {new Date(spec.nextFinancing.cutoff).toISOString()}
@@ -364,6 +372,12 @@ export function LiveTerminal(){
           {fill.fx_evidence && <p>Commission {conversionText(fill.fx_evidence.commission)}</p>}
         </div>)}</section>
         <section className="panel p-4"><h2>Account transactions</h2>{detail?.transactions?.map(item=><p key={item.event_id+item.kind}>{item.kind} · {item.amount} {item.currency}</p>)}</section>
+        {valuation && <section className="panel p-4"><h2>Position currency exposure</h2>
+          {valuation.currencyExposure==null ? <p>Currency exposure unavailable</p> :
+            valuation.currencyExposure.map(item=><p key={item.currency}>{item.currency} · Net {item.net} · Gross {item.gross}
+              {" · "}Long {item.long} · Short {item.short}</p>)}
+          {valuation.currencyExposure?.length===0 && <p>No open currency exposure.</p>}
+        </section>}
         {staging && <section className="panel p-4"><h2>Financing history</h2>
           {!detail?.financing?.length && <p>No financing accruals.</p>}
           {detail?.financing?.map(item=><p key={item.id}>{item.posted_at ? "Posted" : "Accrued"} · {new Date(item.cutoff).toISOString()}

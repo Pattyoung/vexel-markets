@@ -8,10 +8,10 @@ import { CustomerAuth } from "../src/live/customer-auth";
 import type { stagingTerminal as StagingTerminal } from "../src/live/staging-http";
 
 export {WebSocket};
-export async function browserStaging(connectionString:string,origin:string){
+export async function browserStaging(connectionString:string,origin:string,source?:typeof StagingTerminal){
   const load=createRequire(__filename);
   load("reflect-metadata");
-  const {stagingTerminal}=load("../dist/live/staging-http") as {stagingTerminal:typeof StagingTerminal};
+  const stagingTerminal=source ?? (load("../dist/live/staging-http") as {stagingTerminal:typeof StagingTerminal}).stagingTerminal;
   const admin=new Pool({connectionString});
   const suffix=randomUUID().replaceAll("-","");
   const database="live_test_"+suffix, role="stage_runtime_"+suffix;

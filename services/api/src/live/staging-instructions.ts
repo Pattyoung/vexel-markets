@@ -165,7 +165,10 @@ export class StagingInstructions {
           ON e.source_id=q.id AND e.kind='quote' WHERE q.instrument_id=i.instrument_id AND q.sequence>i.quote_cursor))
         ORDER BY i.quote_cursor,i.id LIMIT 64`);
       if (!rows.length) return;
-      for (const candidate of rows) await this.step(candidate.account_id,candidate.id);
+      for (const candidate of rows) {
+        try {await this.step(candidate.account_id,candidate.id);}
+        catch {console.error("Staging instruction attempt interrupted; cursor retained");}
+      }
     }
   }
 

@@ -20,6 +20,8 @@ test("staff propose and approve a staging risk version through the dashboard",as
       await expect(page.getByRole("heading",{name:"Policy versions"})).toBeVisible();
     }
     await load(fixture.authorToken);
+    await expect(page.getByRole("option",{name:"Account portfolio risk",exact:true})).toHaveCount(1);
+    await expect(page.getByRole("option",{name:"Historical data rights",exact:true})).toHaveCount(1);
     await page.getByRole("combobox",{name:"Instrument",exact:true}).selectOption({label:"SPX · S&P 500"});
     await page.getByRole("combobox",{name:"Policy type",exact:true}).selectOption("risk");
     await page.getByLabel("Effective from (ISO UTC)").fill(new Date(Date.now()-1000).toISOString());

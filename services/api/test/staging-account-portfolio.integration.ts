@@ -27,8 +27,27 @@ test("enforces an approved account margin overlay across forex, metals and pendi
     access=(await call("auth/login",{email,password})).accessToken;
     await f.fund(email);
     const reason="Isolated account overlay approval",policy="operations/staging-policy/";
+    const {rows:[reference]}=await f.owner.query(`INSERT INTO vexel_live.reference_permissions
+      (id,instrument_id,provider,feed,symbol,evidence_reference,internal_use,effective_window,reviewed_by,activated_by)
+      SELECT gen_random_uuid(),$1,'staging-fixture','test-only','STAGE-CFD','fixture mapping',true,
+        tstzrange(now()-interval '1 minute',now()+interval '2 hours','[)'),r.id,a.id
+      FROM vexel_live.identities r CROSS JOIN vexel_live.identities a
+      WHERE r.role='policy_reviewer' AND a.role='policy_activator' RETURNING id`,[f.instrument]);
+    const effectiveFrom=new Date(Date.now()-5000).toISOString(),effectiveTo=new Date(Date.now()+3600000).toISOString();
+    const history=await call(policy+"propose",{kind:"history_rights",instrumentId:f.instrument,
+      reason,effectiveFrom,effectiveTo,terms:{permissionId:reference.id,evidenceReference:"Isolated fixture rights",
+        storageAllowed:true,customerDisplay:true}},200,f.authorToken);
+    const historyDecision={versionId:history.versionId,reason};
+    await call(policy+"review",historyDecision,200,f.reviewerToken);
+    await call(policy+"activate",historyDecision,409,f.activatorToken);
+    await call(policy+"finance",historyDecision,200,f.financeToken);
+    await call(policy+"activate",historyDecision,200,f.activatorToken);
+    expect((await f.owner.query("SELECT 1 FROM vexel_live.reference_history_grants WHERE policy_version_id=$1",[history.versionId])).rowCount).toBe(1);
+    await call(policy+"retire",historyDecision,200,f.activatorToken);
+    expect((await f.owner.query(`SELECT 1 FROM vexel_live.reference_history_withdrawals w
+      JOIN vexel_live.reference_history_grants g ON g.id=w.grant_id WHERE g.policy_version_id=$1`,[history.versionId])).rowCount).toBe(1);
     const proposed=await call(policy+"propose",{kind:"account_risk",instrumentId:f.instrument,accountId:f.account,reason,
-      effectiveFrom:new Date(Date.now()-5000).toISOString(),effectiveTo:new Date(Date.now()+3600000).toISOString(),
+      effectiveFrom,effectiveTo,
       terms:{model:"account_notional_v1",maxGross:"320",maxNet:"320",maxInstrumentShare:"1",maxAssetClassShare:"1",
         bands:[{upTo:"150",initialRate:"0.5",maintenanceRate:"0.25"},{upTo:null,initialRate:"1",maintenanceRate:"0.5"}]}},200,f.authorToken);
     const approval={versionId:proposed.versionId,reason};

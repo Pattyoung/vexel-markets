@@ -14,7 +14,7 @@ export class StagingPolicy {
   constructor(private readonly pool:Pool) {}
 
   async list() {
-    return (await this.pool.query(`SELECT p.id,i.symbol,p.instrument_id,p.kind,p.terms,p.effective_window::text,
+    return (await this.pool.query(`SELECT p.id,i.symbol,p.instrument_id,p.account_id,p.kind,p.terms,p.effective_window::text,
       p.proposed_by,r.reviewer,f.reviewer AS finance_reviewer,a.activated_by,
       CASE WHEN d.version_id IS NOT NULL THEN d.decision WHEN t.version_id IS NOT NULL THEN 'retired'
         WHEN a.version_id IS NOT NULL AND p.effective_window @> statement_timestamp() THEN 'effective'
@@ -40,18 +40,26 @@ export class StagingPolicy {
     try {
       await client.query("BEGIN");
       if (action==="propose") {
-        const {kind,instrumentId,terms,effectiveFrom,effectiveTo}=body;
-        if (!["risk","specification"].includes(text(kind)) || !uuid.test(text(instrumentId)) || !object(terms)
+        const {kind,instrumentId,accountId,terms,effectiveFrom,effectiveTo}=body;
+        if (!["risk","specification","account_risk","history_rights"].includes(text(kind)) || !uuid.test(text(instrumentId)) || !object(terms)
+          || (kind==="account_risk" && !uuid.test(text(accountId)))
           || !iso.test(text(effectiveFrom)) || !iso.test(text(effectiveTo))
           || !(Date.parse(text(effectiveTo))>Date.parse(text(effectiveFrom)))) {
           await client.query("ROLLBACK");return {status:"invalid_request",reason:"invalid_proposal"};
         }
         const {rows:[validation]}=kind==="specification"
           ? await client.query("SELECT vexel_live.contract_multiplier($1) IS NOT NULL AS valid",[terms])
+          : kind==="account_risk" ? await client.query("SELECT vexel_live.portfolio_band_requirement($1,1,2) IS NOT NULL AS valid",[terms])
+          : kind==="history_rights" ? {rows:[{valid:uuid.test(text(terms.permissionId)) && text(terms.evidenceReference).trim().length>0
+            && text(terms.evidenceReference).length<=500 && typeof terms.storageAllowed==="boolean"
+            && typeof terms.customerDisplay==="boolean" && (!terms.customerDisplay || terms.storageAllowed)}]}
           : await client.query(`SELECT vexel_live.margin_requirement($1,$2,1,$3,2,statement_timestamp()) IS NOT NULL AS valid`,
             [version,terms,object(terms.margin) ? text(terms.margin.currency) : "USD"]);
         const pricing=object(terms.pricing) ? terms.pricing : {};
-        const specificationValid=kind==="risk" ? [terms.maxAccountLots,terms.maxGrossLots].every(atoms)
+        const specificationValid=kind==="history_rights" ? true :
+          kind==="account_risk" ? [terms.maxGross,terms.maxNet,terms.maxInstrumentShare,terms.maxAssetClassShare].every(atoms)
+          && [terms.maxInstrumentShare,terms.maxAssetClassShare].every(value=>atoms(value)!<=atoms("1")!)
+          : kind==="risk" ? [terms.maxAccountLots,terms.maxGrossLots].every(atoms)
           : Boolean([terms.contractSize,terms.minLots,terms.maxLots,terms.lotStep,pricing.tick].every(atoms)
             && (atoms(terms.minLots) ?? 0n)<=(atoms(terms.maxLots) ?? 0n)
             && [terms.profitCurrency,terms.marginCurrency].every(currency=>/^[A-Z]{3}$/.test(text(currency)))
@@ -66,9 +74,9 @@ export class StagingPolicy {
         if (!validation.valid || !specificationValid) {
           await client.query("ROLLBACK");return {status:"invalid_request",reason:"technical_validation_failed"};
         }
-        await client.query(`INSERT INTO vexel_live.trading_versions(id,instrument_id,kind,terms,effective_window,proposed_by)
-          VALUES($1,$2,$3,$4,tstzrange($5,$6,'[)'),$7)`,[version,instrumentId,kind,
-          {...terms,environment:"live",staffWorkflow:"staging_v1"},effectiveFrom,effectiveTo,actor]);
+        await client.query(`INSERT INTO vexel_live.trading_versions(id,instrument_id,kind,terms,effective_window,proposed_by,account_id)
+          VALUES($1,$2,$3,$4,tstzrange($5,$6,'[)'),$7,$8)`,[version,instrumentId,kind,
+          {...terms,environment:"live",staffWorkflow:"staging_v1"},effectiveFrom,effectiveTo,actor,kind==="account_risk" ? accountId : null]);
       } else {
         const available=await client.query(`SELECT 1 FROM vexel_live.trading_versions WHERE id=$1 AND terms->>'staffWorkflow'='staging_v1'`,[version]);
         if (!available.rowCount) {await client.query("ROLLBACK");return {status:"conflict",reason:"proposal_unavailable"};}

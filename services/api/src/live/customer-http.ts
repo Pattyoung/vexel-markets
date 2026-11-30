@@ -206,9 +206,12 @@ export class LiveCustomerApi {
       if (path==="/v1/live/instruments" && request.method==="GET") {
         reply(response,200,{environment:this.environment,instruments:await this.instruments()});return true;
       }
-      if (path==="/v1/live/charts" && request.method==="GET" && this.staging) {
+      if (path==="/v1/live/charts" && request.method==="GET") {
         const query=new URL(request.url!,"http://localhost").searchParams;
-        reply(response,200,{environment:this.environment,bars:await this.staging.chart(query.get("instrument") ?? "",query.get("frame") ?? "")});
+        const instrument=query.get("instrument") ?? "",frame=query.get("frame") ?? "";
+        reply(response,200,{environment:this.environment,...(this.staging
+          ? {classification:"test_fixture",bars:await this.staging.chart(instrument,frame)}
+          : await this.market.history(instrument,frame))});
         return true;
       }
       const [,account,resource]=path.match(/^\/v1\/live\/accounts\/([^/]+)\/(positions|history|orders|transactions|requotes|close|valuation|estimate|instructions|financing)$/) ?? [];

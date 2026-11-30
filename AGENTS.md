@@ -32,6 +32,7 @@ Read the architecture, [production brokerage roadmap](docs/PRODUCTION_BROKERAGE_
 - Maintain a complete append-only execution and administrative audit trail. Record actor or service identity, time, correlation IDs, decisions and reasons, relevant quote and policy references, and before/after values or version references for privileged changes. Restrict audit access and exclude secrets from records.
 - Keep risk and closeout within the internal book. Margin-call 100% and stop-out 50% are proposals for review. Use configurable and jurisdiction-scoped rules only after approval. Never enable inferred restrictions or liquidation behavior.
 - Keep margin scope explicit. Staging position bands preserve opening policy and FX evidence through partial closes. Account-wide tiers, leverage overrides and concentration limits require independently approved methodologies. Keep policy authorship, technical review, Finance approval and activation separate.
+- Account-wide staging overlays can only raise the applicable instrument margin floor. Apply effective portfolio limits under the account admission lock. History storage and customer chart display require separate approved scope and can never grant execution authority.
 - Crypto is the intended first funding rail. Require approved assets/networks, validated provider evidence, custody and reconciliation. Never credit a screenshot or unverified hash. Keep crypto operations separate from CFD trading ledgers.
 
 ## Security and delivery

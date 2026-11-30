@@ -18,7 +18,8 @@ type Instrument={id:string;symbol:string;asset_class:string;reference?:Price|nul
 type Position={position_id:string;instrument_id:string;remaining:string;margin:string};
 type Conversion={sourceAmount:string;sourceCurrency:string;amount:string;currency:string;
   legs:{base:string;quote:string;side:"bid"|"ask";rate:string;inverse:boolean}[]};
-type Valuation={actualBalance:string;equity:string|null;usedMargin:string;freeMargin:string|null;unrealizedPnl:string|null;marginLevel:string|null;
+type Valuation={actualBalance:string;equity:string|null;usedMargin:string|null;freeMargin:string|null;unrealizedPnl:string|null;marginLevel:string|null;
+  accountPortfolio?:{status:string;gross?:string;net?:string;currency?:string};
   pendingMargin?:string;availableMargin?:string|null;
   maintenanceMargin?:string|null;
   currencyExposure?:{currency:string;net:string;gross:string;long:string;short:string}[]|null;
@@ -70,6 +71,7 @@ export function LiveTerminal(){
   const [category,setCategory]=useState("");
   const [frame,setFrame]=useState("1m");
   const [bars,setBars]=useState<Bar[]>([]);
+  const [chartSource,setChartSource]=useState<{classification:string;provider?:string;unobservedIntervals?:number}>();
   const [lots,setLots]=useState("");
   const [side,setSide]=useState("buy");
   const [orderType,setOrderType]=useState("market");
@@ -142,10 +144,12 @@ export function LiveTerminal(){
   const displayQuote=quote?.quoteId;
   useEffect(()=>{
     setBars([]);
-    if (!staging || !session || !selectedInstrument) return;
+    setChartSource(undefined);
+    if (!session || !selectedInstrument) return;
     let active=true;
-    void liveRequest<{bars:Bar[]}>("charts?instrument="+selectedInstrument+"&frame="+frame,session.accessToken)
-      .then(result=>{if(active)setBars(result.bars);}).catch(()=>{});
+    void liveRequest<{bars:Bar[];classification:string;provider?:string;unobservedIntervals?:number}>(
+      "charts?instrument="+selectedInstrument+"&frame="+frame,session.accessToken)
+      .then(result=>{if(active){setBars(result.bars);setChartSource(result);}}).catch(()=>{});
     return ()=>{active=false;};
   },[staging,session,selectedInstrument,frame,displayQuote]);
 
@@ -231,12 +235,17 @@ export function LiveTerminal(){
             {accounts.map(row=><option value={row.account_id} key={row.account_id}>{row.currency} · {row.account_id.slice(-8)}</option>)}
           </select></label>
           <p>Balance {valuation?.actualBalance ?? account.balance} {account.currency} · Equity {valuation ? valuation.equity ?? "Unavailable" : account.equity ?? "Unavailable"}
-            {" · "}Used margin {valuation?.usedMargin ?? account.used_margin} · Free margin {valuation ? valuation.freeMargin ?? "Unavailable" : account.free_margin ?? "Unavailable"}</p>
+            {" · "}Used margin {valuation ? valuation.usedMargin ?? "Unavailable" : account.used_margin} · Free margin {valuation ? valuation.freeMargin ?? "Unavailable" : account.free_margin ?? "Unavailable"}</p>
           {valuation && <p>Pending margin {valuation.pendingMargin ?? "Unavailable"}
             {" · "}Available margin {valuation.availableMargin ?? "Unavailable"}</p>}
           {valuation && <p>Maintenance margin {valuation.maintenanceMargin ?? "Unavailable"}</p>}
           <p>Floating P&L {valuation?.unrealizedPnl ?? "Unavailable"} · Margin level {valuation?.marginLevel ? valuation.marginLevel+"%" : "Unavailable"}</p>
           {valuation?.risk && valuation.risk.status!=="healthy" && <p>Risk status {valuation.risk.status.replaceAll("_"," ")}</p>}
+          {valuation?.accountPortfolio && valuation.accountPortfolio.status!=="unconfigured" && <p>
+            Portfolio risk {valuation.accountPortfolio.status.replaceAll("_"," ")}
+            {" · "}Gross {valuation.accountPortfolio.gross ?? "Unavailable"}
+            {" · "}Net {valuation.accountPortfolio.net ?? "Unavailable"} {valuation.accountPortfolio.currency}
+          </p>}
           {valuation?.lastLiquidation && <p>Last test liquidation {valuation.lastLiquidation.outcome.status} · {valuation.lastLiquidation.outcome.lots} lots</p>}
           {valuation?.lastValid && <p>Last recorded equity {valuation.lastValid.equity} · Historical at {new Date(valuation.lastValid.recordedAt).toLocaleTimeString()}</p>}
         </> : <p>No live accounts are available.</p>}
@@ -271,6 +280,8 @@ export function LiveTerminal(){
           </select></label>
           <MarketChart bars={bars} />
           {staging && bars.length>0 && <p>Chart source · Isolated staging quote fixtures</p>}
+          {chartSource?.classification==="historical_reference" && bars.length>0 &&
+            <p>Historical reference bid · {chartSource.provider} · {chartSource.unobservedIntervals ?? 0} unobserved intervals</p>}
           {instrument?.reference && <p>Reference {instrument.reference.bid} / {instrument.reference.ask} · {instrument.reference.provider}</p>}
           {instrument?.indicative && <p>Indicative {instrument.indicative.bid} / {instrument.indicative.ask}</p>}
           {quote ? <p>Test executable {quote.bid} / {quote.ask} · Spread {quote.spread} · {quote.provider} · Valid until {new Date(quote.validUntil).toLocaleTimeString()}</p> :

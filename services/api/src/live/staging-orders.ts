@@ -168,8 +168,8 @@ export class StagingOrders {
           || !margin || !stop || stop>=margin)) {await client.query("COMMIT");continue;}
         const quotes=await this.executableQuotes(client);
         const quoteIds=quotes.filter(q=>positions.some(p=>p.instrument_id===q.instrumentId)).map(q=>q.quoteId);
-        const report=await reconcileLiveAccount(client,account,quoteIds);
-        const {rows:[level]}=positions.length ? await client.query(`SELECT CASE WHEN $1::numeric IS NULL THEN 'valuation_unavailable'
+        const report=await reconcileLiveAccount(client,account,quotes.map(q=>q.quoteId));
+        const {rows:[level]}=positions.length ? await client.query(`SELECT CASE WHEN $1::numeric IS NULL OR $2::numeric IS NULL THEN 'valuation_unavailable'
           WHEN $2::numeric<=0 THEN 'healthy' WHEN 100*$1::numeric<=$2::numeric*$3::numeric THEN 'stop_out_eligible'
           WHEN $1::numeric<$5::numeric THEN 'maintenance_breach'
           WHEN 100*$1::numeric<=$2::numeric*$4::numeric THEN 'margin_call' ELSE 'healthy' END AS status`,

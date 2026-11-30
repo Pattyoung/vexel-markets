@@ -6,6 +6,7 @@ export interface Policy {
   futureSkewMs: number;
   maxMoveBps: number;
   recoveryTicks: number;
+  sessionSpreads?: {from:string;to:string;addTicks:number}[];
 }
 
 export interface Observation {
@@ -103,6 +104,21 @@ export function price(policy: Policy, previous: FeedState, tick: Observation, no
     const referenceTicks=(ask-bid+step-1n)/step;
     const maximum=BigInt(policy.maxSpreadTicks);
     if (referenceTicks>ticks) ticks=referenceTicks>maximum ? maximum : referenceTicks;
+  }
+  if (policy.sessionSpreads!==undefined) {
+    if (!Array.isArray(policy.sessionSpreads) || policy.sessionSpreads.length>100 || !Number.isSafeInteger(policy.maxSpreadTicks))
+      return reject("invalid_policy");
+    let end=0;
+    for (const window of policy.sessionSpreads) {
+      if (!window) return reject("invalid_policy");
+      const from=sourceTime(window.from),to=sourceTime(window.to);
+      if (from===undefined || to===undefined || to<=from || from<end ||
+        !Number.isSafeInteger(window.addTicks) || window.addTicks<0) return reject("invalid_policy");
+      end=to;
+      if (source>=from && source<to) ticks+=BigInt(window.addTicks);
+    }
+    const ceiling=BigInt(policy.maxSpreadTicks!);
+    if (ticks>ceiling) ticks=ceiling;
   }
   const width = step * ticks;
   if (width >= mid) return reject("invalid_broker_price");

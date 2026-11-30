@@ -10,7 +10,8 @@ import type { stagingTerminal as StagingTerminal } from "../src/live/staging-htt
 export {WebSocket};
 export async function browserStaging(connectionString:string,origin:string,source?:typeof StagingTerminal, portfolio=false,
   fx?:{currency:string;primaryProfit:string;secondaryProfit:string;financingCutoff?:Date;functionalPosting?:boolean;exposures?:boolean;maxAgeMs?:number},
-  riskOptions?:{reserve?:boolean;portfolioLiquidation?:boolean;currencyExposure?:boolean;tickContract?:boolean;closedPrimary?:boolean;tiered?:boolean}){
+  riskOptions?:{reserve?:boolean;portfolioLiquidation?:boolean;currencyExposure?:boolean;tickContract?:boolean;closedPrimary?:boolean;
+    tiered?:boolean;accountPortfolio?:boolean}){
   const load=createRequire(__filename);
   load("reflect-metadata");
   const stagingTerminal=source ?? (load("../dist/live/staging-http") as {stagingTerminal:typeof StagingTerminal}).stagingTerminal;
@@ -92,6 +93,7 @@ export async function browserStaging(connectionString:string,origin:string,sourc
         sessionFrom:new Date(Date.now()-60000).toISOString(),sessionTo:new Date(Date.now()+3600000).toISOString()};
       const entitlement=await approve(id,"test_entitlement",{...band,purpose:"execution_fixture"});
       const spec=await approve(id,"specification",{...band,method:"linear",contractSize:"100",minLots:"0.1",maxLots:"5",lotStep:"0.1",
+        ...(riskOptions?.accountPortfolio ? {quoteCurrency:"USD",portfolioNotionalMultiplier:"1"} : {}),
         ...(riskOptions?.tickContract ? {method:"tick_value_v1",contractSize:"10",priceMultiplier:"25",tickValue:"0.25",
           minimumStopDistance:"0.10",orderTypes:["market","limit","stop","protection"],
           marketWindows:riskOptions.closedPrimary ? [] : [{opens:band.sessionFrom,closes:band.sessionTo}]} : {}),

@@ -107,15 +107,25 @@ test("serves isolated verified customer sessions and rights-gated reference pric
     await market.ingest(delivery("2"));
     expect((await market.catalog())[0]).toMatchObject({executable:false,reference:{bid:"100",ask:"100.02"},indicative:{bid:"100",ask:"100.02"}});
     expect((await pool.query("SELECT count(*)::int AS count FROM vexel_live.provider_observations")).rows[0].count).toBe(2);
+    expect(await market.history(instrument,"1m")).toMatchObject({classification:"unavailable",bars:[]});
+    const {rows:[historyGrant]}=await pool.query(`INSERT INTO vexel_live.reference_history_grants
+      (permission_id,evidence_reference,effective_window,storage_allowed,customer_display,reviewed_by,activated_by)
+      VALUES($1,'isolated history fixture',tstzrange(now()-interval '1 minute',now()+interval '1 hour','[)'),true,true,$2,$3)
+      RETURNING id`,[permission,reviewer,activator]);
     await market.guard("test-fixture-provider","feed_disconnected");
     expect((await market.catalog())[0].reference).toBeNull();
     await market.ingest(delivery("3"));
     await market.ingest(delivery("4"));
     expect((await market.catalog())[0].reference).not.toBeNull();
+    expect(await market.history(instrument,"1m")).toMatchObject({
+      classification:"historical_reference",historyGrantId:historyGrant.id,unobservedIntervals:0,
+      bars:[expect.objectContaining({open:"100",high:"100",low:"100",close:"100"})],
+    });
     await pool.query("INSERT INTO vexel_live.identities(id,issuer,subject,role) VALUES($1,'fixture','operations','operations')",[randomUUID()]);
     const control="operations/reference/"+permission+"/";
     expect((await call(control+"suspend",{reason:"test recovery"},"test-ops-credential")).status).toBe(200);
     expect((await market.catalog())[0].reference).toBeNull();
+    expect(await market.history(instrument,"1m")).toMatchObject({classification:"unavailable",bars:[]});
     expect((await call(control+"resume",{reason:"no new book"},"test-ops-credential")).status).toBe(409);
     await new Promise(resolve=>setTimeout(resolve,25));
     await market.ingest(delivery("5"));
@@ -123,6 +133,11 @@ test("serves isolated verified customer sessions and rights-gated reference pric
     expect((await market.catalog())[0].reference).toBeNull();
     expect((await call(control+"resume",{reason:"validated recovery"},"test-ops-credential")).status).toBe(200);
     expect((await market.catalog())[0].reference).not.toBeNull();
+    await pool.query("INSERT INTO vexel_live.reference_history_withdrawals(grant_id,actor,reason) VALUES($1,$2,'fixture withdrawal')",
+      [historyGrant.id,activator]);
+    expect(await market.history(instrument,"1m")).toMatchObject({classification:"unavailable",bars:[]});
+    expect((await pool.query("SELECT 1 FROM vexel_live.reference_history_samples WHERE history_grant_id=$1",[historyGrant.id])).rowCount)
+      .toBeGreaterThan(0);
     await pool.query("INSERT INTO vexel_live.reference_retirements(permission_id,actor,reason) VALUES($1,$2,'fixture revoke')",[permission,activator]);
     await market.ingest(delivery("7"));
     expect((await market.catalog())[0]).toMatchObject({reference:null,indicative:null,executable:false});

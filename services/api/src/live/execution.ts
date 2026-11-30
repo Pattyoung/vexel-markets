@@ -6,6 +6,7 @@ import { executableStagingQuotes,lockStagingPortfolio } from "./staging-quotes";
 import { reconcileLiveAccount } from "./reconcile";
 import { postExposureJournals } from "./fx-exposure";
 import { sharedPortfolioLiquidation } from "./portfolio-policy";
+import { portfolioSnapshot,type PortfolioSnapshot } from "./account-portfolio";
 
 export type LiveOrder = ExecutionRequest & { requestKey:string; acceptedOfferId?:string };
 type Actor = { customerId:string; correlationId:string };
@@ -115,6 +116,7 @@ export class LiveExecution {
     const owned=await client.query("SELECT id FROM vexel_live.accounts WHERE id=$1 AND customer_id=$2 FOR UPDATE",
       [order.account,actor.customerId]);
     if (!owned.rowCount) return reject("account_unavailable");
+    await client.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,230))",[order.account]);
     const request={instrument:order.instrument,quote:order.quote,price:order.price,side:order.side,lots:order.lots,
       positionId:order.positionId,acceptedOfferId:order.acceptedOfferId};
     const fingerprint=createHash("sha256").update(JSON.stringify(request)).digest("hex");
@@ -151,10 +153,12 @@ export class LiveExecution {
       clock_timestamp() AS now,vexel_live.instrument_session($2,statement_timestamp()) AS open
       FROM vexel_live.quotes q WHERE q.instrument_id=$1 ORDER BY q.sequence DESC LIMIT 1`,[order.instrument,authority.spec]);
     const orderId=randomUUID();
+    let portfolioDecision:PortfolioSnapshot|undefined;
     const record=(reason:string,decision:string)=>client.query(`INSERT INTO vexel_live.orders
       (id,account_id,instrument_id,customer_id,correlation_id,request_key,fingerprint,quote_id,approval_id,decision,reason,request)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,[orderId,order.account,order.instrument,actor.customerId,
-      actor.correlationId,order.requestKey,fingerprint,order.quote,account.decision_id,decision,reason,request]);
+      actor.correlationId,order.requestKey,fingerprint,order.quote,account.decision_id,decision,reason,
+      portfolioDecision ? {...request,portfolioDecision} : request]);
     if (!quote) return reject("quote_unavailable");
     const {spec,execution,risk,entitlement}=authority;
     const p=spec.pricing as Policy;
@@ -238,7 +242,7 @@ export class LiveExecution {
         }
       }
       await db.query("SELECT pg_advisory_xact_lock_shared(84261,13)");
-      const marks=await executableStagingQuotes(db,portfolio);
+      const marks=await executableStagingQuotes(db);
       const report=await reconcileLiveAccount(db,req.account,marks.map(mark=>mark.quoteId));
       if (report.exceptions.some((exception:{kind:string})=>exception.kind==="fx_valuation_unavailable")) return "fx_conversion_unavailable";
       if (!report.reconciled || report.unrealizedPnl===null) return "risk_rejected";
@@ -295,6 +299,7 @@ export class LiveExecution {
             +x.spread ELSE 0 END
         ) AS funded, (t.account_lots+p.account_lots+$4::numeric<=$14::numeric
           AND t.gross_lots+p.gross_lots+$4::numeric<=$15::numeric) AS exposure_available,
+        ($10::numeric+$13::numeric+x.spread-x.fee)::text AS projected_equity,
         p.reserved>0 AS reservations
       FROM totals t CROSS JOIN pending p CROSS JOIN settled x CROSS JOIN sizing z LEFT JOIN selected s ON true`,[req.account,req.instrument,req.positionId ?? null,req.lots,contract.multiplier,
         risk,account.precision,req.price,spec,account.balance,quote.bid,quote.ask,report.unrealizedPnl,
@@ -303,6 +308,18 @@ export class LiveExecution {
       if (amounts.margin===null) return "margin_evidence_unavailable";
       if (!position && amounts.reservations && !amounts.funded) return "pending_margin_reserved";
       if (!amounts.funded || (!position && !amounts.exposure_available)) return "risk_rejected";
+      if (!position) {
+        const projected=await portfolioSnapshot(db,req.account,marks.map(mark=>mark.quoteId),
+          {instrument:req.instrument,specification:authority.spec_id,lots:req.lots,side:req.side,instruction:instructionId});
+        if (projected.status!=="unconfigured") {
+          portfolioDecision=projected;
+          if (["unavailable","policy_unavailable"].includes(projected.status)) return "account_portfolio_unavailable";
+          if (projected.status!=="current") return "account_portfolio_limit";
+          const {rows:[funding]}=await db.query("SELECT $1::numeric >= $2::numeric AS sufficient",
+            [amounts.projected_equity,projected.totalMargin?.initial]);
+          if (!funding.sufficient) return "insufficient_account_portfolio_margin";
+        }
+      }
       return {contractVersion:authority.spec_id,policyVersion:authority.policy_id,entitlementVersion:authority.entitlement_id,
         riskVersion:authority.risk_id,remainingMargin:amounts.margin,realizedPnl:amounts.pnl,commissionAmount:amounts.fee,
         ...(amounts.marginEvidence.mode==="tiered_lots_v1" ? {marginAt:amounts.marginAt,marginEvidence:amounts.marginEvidence} : {}),

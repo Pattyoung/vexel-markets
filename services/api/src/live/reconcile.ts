@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { sumFxResiduals } from "./fx-residuals";
+import { portfolioSnapshot } from "./account-portfolio";
 
 /** Source-driven reconstruction. Run within a repeatable-read transaction for a stable cutoff. */
 export async function reconcileLiveAccount(client:PoolClient,account:string,executableMarks?:readonly string[],includeResiduals=false) {
@@ -12,7 +13,7 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
       (q.origin='test_fixture' AND q.instrument_id=o.instrument_id AND q.spread_version_id=s.id AND q.entitlement_id=f.entitlement_id
         AND q.source_at<=q.received_at AND q.received_at<=f.executed_at AND f.executed_at<q.valid_until
         AND q.valid_until<=q.source_at+(s.terms->'pricing'->>'maxAgeMs')::integer*interval '1 millisecond'
-        AND vexel_live.staged_quote_matches(s.terms,q.reference_bid,q.reference_ask,q.bid,q.ask)
+        AND vexel_live.session_quote_matches(s.terms,q.reference_bid,q.reference_ask,q.bid,q.ask,q.source_at)
         AND vexel_live.instrument_session(s.terms,f.executed_at)
         AND EXISTS(SELECT 1 FROM vexel_live.trading_versions t JOIN vexel_live.trading_version_activations a ON a.version_id=t.id
           WHERE t.id=q.entitlement_id AND t.kind='test_entitlement' AND t.instrument_id=o.instrument_id
@@ -207,6 +208,9 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     UNION ALL SELECT 'functional_financing_posting_mismatch',id FROM functional_financing_differences
     UNION ALL SELECT 'functional_trade_posting_mismatch',event_id FROM functional_trade_differences
     UNION ALL SELECT 'historical_quote_evidence_mismatch',id FROM expected WHERE quote_verified IS DISTINCT FROM true
+    UNION ALL SELECT 'portfolio_risk_evidence_mismatch',o.id FROM vexel_live.orders o
+      WHERE o.account_id=$1 AND o.request->'portfolioDecision'->>'gross' IS NOT NULL
+        AND NOT vexel_live.verify_portfolio_evidence(o.account_id,o.request->'portfolioDecision')
     UNION ALL SELECT 'margin_evidence_mismatch',id FROM expected WHERE
       (expected_margin_evidence->>'mode'='tiered_lots_v1' AND
         (margin_evidence IS DISTINCT FROM expected_margin_evidence OR margin_at IS DISTINCT FROM opening_margin_at
@@ -270,14 +274,23 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
       FROM residuals WHERE (evidence->>'residualNumerator')::numeric<>0 ORDER BY event_id,scope,kind LIMIT 251
     ) r),'[]') AS residuals`,[account,executableMarks ?? null,includeResiduals]);
   const {residuals,...row}=rows[0];
+  const {evidence:_portfolioEvidence,...accountPortfolio}=await portfolioSnapshot(client,account,executableMarks ?? null);
+  const configured=accountPortfolio.status!=="unconfigured";
   const equity=(await client.query(`SELECT trim_scale($1::numeric+$2::numeric)::text AS equity,
-    trim_scale($1::numeric+$2::numeric-$3::numeric)::text AS "freeMargin",
-    trim_scale($1::numeric+$2::numeric-$3::numeric-$4::numeric)::text AS "availableMargin",
-    CASE WHEN $3::numeric>0 THEN trim_scale(round(100*($1::numeric+$2::numeric)/$3::numeric,4))::text END AS "marginLevel"`,
-  [row.expectedBalance,row.unrealizedPnl,row.usedMargin,row.pendingMargin])).rows[0];
+    CASE WHEN NOT $8 OR $5::numeric IS NOT NULL THEN
+      trim_scale($1::numeric+$2::numeric-greatest($3::numeric,$5::numeric))::text END AS "freeMargin",
+    CASE WHEN NOT $8 OR $6::numeric IS NOT NULL THEN
+      trim_scale($1::numeric+$2::numeric-greatest($3::numeric+$4::numeric,$6::numeric))::text END AS "availableMargin",
+    CASE WHEN NOT $8 OR $5::numeric IS NOT NULL THEN trim_scale(greatest($3::numeric,$5::numeric))::text END AS "usedMargin",
+    CASE WHEN NOT $8 OR $7::numeric IS NOT NULL THEN trim_scale(greatest($7::numeric,$9::numeric))::text END AS "maintenanceMargin",
+    CASE WHEN (NOT $8 OR $5::numeric IS NOT NULL) AND greatest($3::numeric,$5::numeric)>0
+      THEN trim_scale(round(100*($1::numeric+$2::numeric)/greatest($3::numeric,$5::numeric),4))::text END AS "marginLevel"`,
+  [row.expectedBalance,row.unrealizedPnl,row.usedMargin,row.pendingMargin,accountPortfolio.openMargin?.initial ?? null,
+    accountPortfolio.totalMargin?.initial ?? null,accountPortfolio.openMargin?.maintenance ?? null,configured,row.maintenanceMargin])).rows[0];
   const fxResiduals=includeResiduals ? {events:residuals.slice(0,250),totals:residuals.length<=250 ? sumFxResiduals(residuals) : null,
     truncated:residuals.length>250} : undefined;
-  return {...row,...equity,reconciled:row.expectedBalance===row.actualBalance && !row.exceptions.length,...(fxResiduals ? {fxResiduals} : {})};
+  return {...row,...equity,accountPortfolio,reconciled:row.expectedBalance===row.actualBalance && !row.exceptions.length,
+    ...(fxResiduals ? {fxResiduals} : {})};
 }
 
 export async function recordLiveReconciliation(client:PoolClient,account:string,reviewer:string) {

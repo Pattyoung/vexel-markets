@@ -4,6 +4,7 @@ import type { Pool,PoolClient } from "pg";
 import { triggerDecision,type InstructionKind,type TriggerTerms } from "../execution/triggers";
 import { atoms } from "../market/pricing";
 import { reconcileLiveAccount } from "./reconcile";
+import { portfolioSnapshot,type PortfolioSnapshot } from "./account-portfolio";
 import type { LiveExecution } from "./execution";
 
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -56,6 +57,7 @@ export class StagingInstructions {
     return this.tx(async client=>{
       const owned=await client.query("SELECT id FROM vexel_live.accounts WHERE id=$1 AND customer_id=$2 FOR UPDATE",[account,actor.customerId]);
       if (!owned.rowCount) return reject("account_unavailable");
+      await client.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,230))",[account]);
       const fingerprint=createHash("sha256").update(JSON.stringify(Object.entries(body).sort(([a],[b])=>a.localeCompare(b)))).digest("hex");
       const {rows:[previous]}=await client.query("SELECT fingerprint,result FROM vexel_live.staging_instruction_requests WHERE account_id=$1 AND request_key=$2",[account,key]);
       if (previous) return previous.fingerprint===fingerprint ? previous.result : reject("idempotency_conflict");
@@ -92,6 +94,7 @@ export class StagingInstructions {
       const fields=["specification_id","execution_policy_id","risk_policy_id","entitlement_id"];
       if (existing && fields.some(field=>existing[field]!==authority[field])) return reject("instruction_policy_changed");
       const terms:TriggerTerms={};
+      let portfolioDecision:PortfolioSnapshot|undefined;
       const expiry=text(body.expiresAt);
       if (expiry) {
         if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(expiry) || !Number.isFinite(Date.parse(expiry)) ||
@@ -177,6 +180,18 @@ export class StagingInstructions {
           if (!capacity.exposure) return reject("pending_exposure_limit");
           if (risk.margin!==undefined) {terms.reservedMargin=capacity.amount;terms.marginCutoff=capacity.cutoff;}
         }
+        const projected=await portfolioSnapshot(client,account,marks.map(q=>q.quoteId),{
+          instruction:existing?.id ?? null,instrument,specification:authority.specification_id,lots,side});
+        if (projected.status!=="unconfigured") {
+          if (["unavailable","policy_unavailable"].includes(projected.status)) return reject("account_portfolio_unavailable");
+          if (projected.status!=="current") return reject("account_portfolio_limit");
+          if (authority.risk.pendingMargin!=="reserve_fixed_v1") return reject("margin_policy_unavailable");
+          const accountReport=await reconcileLiveAccount(client,account,marks.map(q=>q.quoteId));
+          const {rows:[funding]}=await client.query("SELECT $1::numeric >= $2::numeric AS sufficient",
+            [accountReport.equity,projected.totalMargin?.initial]);
+          if (!funding.sufficient) return reject("insufficient_account_portfolio_margin");
+          portfolioDecision=projected;
+        }
       }
       const instruction=existing?.id ?? randomUUID();
       const revision=(existing?.revision ?? 0)+1;
@@ -190,7 +205,7 @@ export class StagingInstructions {
           terms,...fields.map(field=>authority[field]),mark.sequence,expiry || null]);
       }
       await this.record(client,{id:instruction,account_id:account},actor,existing ? "amended" : "placed",
-        {revision,terms,side,kind,policies:Object.fromEntries(fields.map(field=>[field,authority[field]]))},mark.quoteId);
+        {revision,terms,side,kind,policies:Object.fromEntries(fields.map(field=>[field,authority[field]])),portfolioDecision},mark.quoteId);
       return save({status:"working",id:instruction,revision});
     });
   }

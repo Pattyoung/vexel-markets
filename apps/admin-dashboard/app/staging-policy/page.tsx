@@ -37,7 +37,7 @@ export default function StagingPolicyWorkspace(){
     setBusy(true);setStatus("");
     try {
       const body=action==="propose" ? {
-        instrumentId:data.get("instrument"),kind:data.get("kind"),terms:JSON.parse(String(data.get("terms"))),
+        instrumentId:data.get("instrument"),accountId:data.get("account"),kind:data.get("kind"),terms:JSON.parse(String(data.get("terms"))),
         effectiveFrom:new Date(String(data.get("from"))).toISOString(),effectiveTo:new Date(String(data.get("to"))).toISOString(),
         reason:data.get("reason"),
       } : {versionId:selected,reason:data.get("reason")};
@@ -71,7 +71,9 @@ export default function StagingPolicyWorkspace(){
         <h2 className="text-lg font-medium">Propose a policy</h2>
         <label>Instrument <select name="instrument" required>{workspace.instruments.map(row=>
           <option value={row.id} key={row.id}>{row.symbol} · {row.display_name}</option>)}</select></label>
-        <label>Policy type <select name="kind"><option value="specification">Instrument specification</option><option value="risk">Risk</option></select></label>
+        <label>Policy type <select name="kind"><option value="specification">Instrument specification</option><option value="risk">Risk</option>
+          <option value="account_risk">Account portfolio risk</option><option value="history_rights">Historical data rights</option></select></label>
+        <label>Account ID (account portfolio only) <input name="account" maxLength={36} /></label>
         <label>Effective from (ISO UTC) <input name="from" placeholder="2026-12-01T00:00:00Z" required /></label>
         <label>Effective until (ISO UTC) <input name="to" required /></label>
         <label>Terms (JSON) <textarea name="terms" rows={10} className="w-full rounded border p-2" required /></label>

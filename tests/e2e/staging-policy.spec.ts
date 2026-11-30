@@ -5,6 +5,7 @@ test("staff propose and approve a staging risk version through the dashboard",as
   const database=process.env.STAGING_E2E_DATABASE_URL;
   test.skip(!database,"Requires the isolated PostgreSQL test service");
   test.setTimeout(120000);
+  page.setDefaultTimeout(12000);
   const origin="http://localhost:3103";
   const fixture=await browserStaging(database!,origin);
   try {
@@ -19,8 +20,8 @@ test("staff propose and approve a staging risk version through the dashboard",as
       await expect(page.getByRole("heading",{name:"Policy versions"})).toBeVisible();
     }
     await load(fixture.authorToken);
-    await page.getByLabel("Instrument",{exact:true}).selectOption({label:"SPX · S&P 500"});
-    await page.getByLabel("Policy type").selectOption("risk");
+    await page.getByRole("combobox",{name:"Instrument",exact:true}).selectOption({label:"SPX · S&P 500"});
+    await page.getByRole("combobox",{name:"Policy type",exact:true}).selectOption("risk");
     await page.getByLabel("Effective from (ISO UTC)").fill(new Date(Date.now()-1000).toISOString());
     await page.getByLabel("Effective until (ISO UTC)").fill(new Date(Date.now()+3600000).toISOString());
     await page.getByLabel("Terms (JSON)").fill(JSON.stringify({marginPerLot:"100",maxAccountLots:"5",maxGrossLots:"10"}));
@@ -29,7 +30,7 @@ test("staff propose and approve a staging risk version through the dashboard",as
     await expect(page.getByRole("option",{name:"SPX · risk · proposed",exact:true})).toHaveCount(1);
     async function decide(token:string,action:string,next:string){
       await load(token);
-      await page.getByLabel("Policy action").selectOption(action);
+      await page.getByRole("combobox",{name:"Policy action",exact:true}).selectOption(action);
       await page.getByLabel("Decision reason").fill("Independent fixture approval");
       await page.getByRole("button",{name:"Record decision"}).click();
       await expect(page.getByRole("option",{name:"SPX · risk · "+next,exact:true})).toHaveCount(1);

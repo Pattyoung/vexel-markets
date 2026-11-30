@@ -6,6 +6,7 @@ import { LiveExecution } from "./execution";
 import { reconcileLiveAccount } from "./reconcile";
 import { StagingInstructions } from "./staging-instructions";
 import { StagingFinancing } from "./staging-financing";
+import { FxExposure } from "./fx-exposure";
 import { executableStagingQuotes,quotes,verifiedQuote } from "./staging-quotes";
 
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -15,6 +16,7 @@ export class StagingOrders {
   private readonly execution:LiveExecution;
   readonly instructions:StagingInstructions;
   readonly financing:StagingFinancing;
+  readonly fxExposure:FxExposure;
 
   private constructor(private readonly pool:Pool,auth:CustomerAuth) {
     this.execution=new LiveExecution(pool,async credential=>{
@@ -29,6 +31,7 @@ export class StagingOrders {
     });
     this.instructions=new StagingInstructions(pool,this.execution,client=>this.executableQuotes(client));
     this.financing=new StagingFinancing(pool);
+    this.fxExposure=new FxExposure(pool);
   }
 
   static async open(pool:Pool,auth:CustomerAuth,expected:{database:string;id:string}) {

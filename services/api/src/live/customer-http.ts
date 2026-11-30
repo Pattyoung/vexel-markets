@@ -104,6 +104,32 @@ export class LiveCustomerApi {
         const report=await this.staging.inspectAccounting(account,actor.id,correlation,reason);
         reply(response,report ? 200 : 404,report ?? {status:"account_unavailable"});return true;
       }
+      const [,fxAction]=path.match(/^\/v1\/live\/operations\/staging-fx-exposure\/(inspect|preview|request|approve)$/) ?? [];
+      if (fxAction && request.method==="POST" && this.staging) {
+        if (fxAction==="approve" ? actor.role!=="finance" : fxAction==="request" ? actor.role!=="operations" :
+          actor.role!=="operations" && actor.role!=="finance") {reply(response,403,{status:"forbidden"});return true;}
+        let body:Body;
+        try {body=await read(request);} catch {reply(response,400,{status:"invalid_body"});return true;}
+        const reason=field(body,"reason").trim(),id=field(body,"requestId"),exposure=field(body,"exposureId"),
+          account=field(body,"accountId"),original=field(body,"original"),fingerprint=field(body,"approvalFingerprint");
+        if (!reason || reason.length>500 ||
+          (fxAction==="inspect" && !uuid.test(account)) ||
+          (["preview","request"].includes(fxAction) && (!uuid.test(exposure) || !/^\d{1,16}(?:\.\d{1,10})?$/.test(original)
+            || !/[1-9]/.test(original))) ||
+          (["request","approve"].includes(fxAction) && !uuid.test(id)) ||
+          (fxAction==="approve" && !/^[a-f0-9]{64}$/.test(fingerprint))) {
+          reply(response,400,{status:"invalid_request"});return true;
+        }
+        const service=this.staging.fxExposure;
+        if (fxAction==="inspect") {reply(response,200,{rows:await service.inspect(account,actor.id,reason,correlation)});return true;}
+        if (fxAction==="preview") {
+          const preview=await service.previewAsStaff(exposure,original,actor.id,reason,correlation);
+          reply(response,preview ? 200 : 409,preview ?? {status:"unavailable"});return true;
+        }
+        const accepted=fxAction==="request" ? await service.request(id,exposure,actor.id,reason,original) :
+          await service.approve(id,actor.id,reason,correlation,fingerprint);
+        reply(response,accepted ? 200 : 409,{status:accepted ? "recorded" : "unavailable"});return true;
+      }
       const [,controlled,action]=path.match(/^\/v1\/live\/operations\/reference\/([^/]+)\/(suspend|resume)$/) ?? [];
       if (controlled && request.method==="POST") {
         if (actor.role!=="operations") {reply(response,403,{status:"forbidden"});return true;}

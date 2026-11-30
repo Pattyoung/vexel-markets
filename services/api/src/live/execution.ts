@@ -4,6 +4,7 @@ import { ExecutionWriter, type ExecutionPersistence, type ExecutionRequest, type
 import { atoms, price, type Policy } from "../market/pricing";
 import { executableStagingQuotes,lockStagingPortfolio } from "./staging-quotes";
 import { reconcileLiveAccount } from "./reconcile";
+import { postExposureJournals } from "./fx-exposure";
 
 export type LiveOrder = ExecutionRequest & { requestKey:string; acceptedOfferId?:string };
 type Actor = { customerId:string; correlationId:string };
@@ -42,6 +43,10 @@ const storage:ExecutionPersistence<Filled>={
       (account_id,event_id,kind,chart_id,entity,currency,debit,credit,amount,functional_period_id,book)
       SELECT $1,$2,l.*,'broker' FROM vexel_live.functional_trade_lines($2,$3,$4) l`,
     [request.account,executionId,fxEvidence.functionalPnl ?? null,fxEvidence.functionalCommission ?? null]);
+    if (fxEvidence) {
+      const recognized=await client.query("INSERT INTO vexel_live.fx_exposures SELECT * FROM vexel_live.fx_recognition($1)",[executionId]);
+      if (recognized.rowCount) await postExposureJournals(client,executionId);
+    }
     await client.query("INSERT INTO vexel_live.audit_outbox(event_id,kind,actor,correlation,evidence) VALUES($1,'trade.executed.v1',$2,$3,$4)",
       [executionId,actor,correlation,{orderId,positionId,quoteId:request.quote,priceOrigin:"test_fixture",specificationId:plan.contractVersion,
         entitlementId:plan.entitlementVersion,executionPolicyId:plan.policyVersion,riskPolicyId:plan.riskVersion}]);
@@ -198,6 +203,8 @@ export class LiveExecution {
     const writer=new ExecutionWriter(undefined,{evaluate:async(db,req,position)=>{
       const governedFx=spec.fx!==undefined;
       const feeCurrency=spec.commission?.currency ?? account.currency;
+      if (spec.fx?.exposure!==undefined && (spec.fx.exposure!=="deferred_commission_test_receivable_v1" ||
+        spec.fx.functionalPosting!==true || !spec.commission?.currency || feeCurrency===spec.fx.functionalCurrency)) return;
       if (execution.model!=="instant" || execution.exactPrice!==true || execution.rounding!=="half_away_from_zero"
         || spec.method!=="linear"
         || (!governedFx && (spec.profitCurrency!==account.currency || spec.commission!==undefined))

@@ -39,6 +39,29 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
   ), financing AS (
     SELECT a.id,a.evidence AS actual,vexel_live.financing_evidence(a.batch_id,a.position_id) AS expected
     FROM vexel_live.financing_accruals a JOIN vexel_live.financing_postings p ON p.accrual_id=a.id WHERE a.account_id=$1
+  ), expected_exposures AS (
+    SELECT r.* FROM expected f CROSS JOIN LATERAL vexel_live.fx_recognition(f.id) r
+  ), actual_exposures AS (
+    SELECT * FROM vexel_live.fx_exposures WHERE account_id=$1
+  ), exposure_differences AS (
+    (SELECT * FROM expected_exposures EXCEPT ALL SELECT * FROM actual_exposures)
+    UNION ALL (SELECT * FROM actual_exposures EXCEPT ALL SELECT * FROM expected_exposures)
+  ), settlement_source AS (
+    SELECT s.*,r.exposure_id,r.original,r.requester,r.created_at,
+      coalesce(sum(r.original) OVER(PARTITION BY r.exposure_id ORDER BY s.cutoff,s.id
+        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS prior
+    FROM vexel_live.fx_settlements s JOIN vexel_live.fx_settlement_requests r ON r.id=s.id
+    JOIN actual_exposures e ON e.id=r.exposure_id
+  ), fx_events AS (
+    SELECT id FROM actual_exposures UNION ALL SELECT id FROM settlement_source
+  ), expected_fx_journals AS (
+    SELECT f.id,l.* FROM fx_events f CROSS JOIN LATERAL vexel_live.fx_exposure_movements(f.id) l
+  ), actual_fx_journals AS (
+    SELECT event_id,account_id,kind,chart_id,entity,currency,debit,credit,amount,functional_period_id
+    FROM vexel_live.journals WHERE account_id=$1 AND kind IN ('fx_recognition','fx_settlement','fx_realized')
+  ), fx_journal_differences AS (
+    (SELECT * FROM expected_fx_journals EXCEPT ALL SELECT * FROM actual_fx_journals)
+    UNION ALL (SELECT * FROM actual_fx_journals EXCEPT ALL SELECT * FROM expected_fx_journals)
   ), residuals AS (
     SELECT e.id AS event_id,l.* FROM expected e CROSS JOIN LATERAL (VALUES
       ('account','pnl',e.expected_pnl_fx),('account','commission',e.expected_fee_fx),
@@ -79,7 +102,7 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
       CROSS JOIN LATERAL vexel_live.financing_lines((f.expected->'fx'->>'amount')::numeric) l
   ), actual_postings AS (
     SELECT event_id,kind,book,debit,credit,amount FROM vexel_live.journals WHERE account_id=$1
-      AND kind NOT IN ('functional_pnl','functional_commission')
+      AND kind NOT IN ('functional_pnl','functional_commission','fx_recognition','fx_settlement','fx_realized')
   ), posting_differences AS (
     (SELECT * FROM expected_postings EXCEPT ALL SELECT * FROM actual_postings)
     UNION ALL (SELECT * FROM actual_postings EXCEPT ALL SELECT * FROM expected_postings)
@@ -128,6 +151,18 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     UNION ALL SELECT 'financing_evidence_mismatch',id FROM financing WHERE expected IS NULL OR actual IS DISTINCT FROM expected
     UNION ALL SELECT 'functional_financing_posting_mismatch',id FROM functional_financing_differences
     UNION ALL SELECT 'functional_trade_posting_mismatch',event_id FROM functional_trade_differences
+    UNION ALL SELECT 'fx_exposure_mismatch',id FROM exposure_differences
+    UNION ALL SELECT 'fx_clearing_posting_mismatch',id FROM fx_journal_differences
+    UNION ALL SELECT 'fx_settlement_mismatch',s.id FROM settlement_source s
+      LEFT JOIN LATERAL vexel_live.fx_settlement_plan(s.exposure_id,s.original,s.prior,s.cutoff) p ON true
+      WHERE (s.carrying,s.value,s.evidence) IS DISTINCT FROM (p.carrying,p.value,p.evidence) OR s.cutoff<s.created_at
+        OR s.requester=s.approver
+        OR NOT EXISTS(SELECT 1 FROM vexel_live.audit_outbox a WHERE a.event_id=s.id
+          AND a.actor=s.approver AND a.kind='staging.fx.settled.v1')
+        OR NOT EXISTS (SELECT 1 FROM actual_exposures e JOIN vexel_live.journals j ON j.id=e.source_journal
+          JOIN vexel_live.functional_accounting_periods p ON p.entity=j.entity AND p.effective_window @> s.cutoff
+          WHERE e.id=s.exposure_id AND NOT EXISTS(SELECT 1 FROM vexel_live.functional_accounting_closures c
+            WHERE c.period_id=p.id AND c.recorded_at<=s.cutoff))
     UNION ALL SELECT CASE WHEN original_pnl IS NULL THEN 'valuation_unavailable' ELSE 'fx_valuation_unavailable' END,position_id
       FROM open_marks WHERE pnl IS NULL
   )

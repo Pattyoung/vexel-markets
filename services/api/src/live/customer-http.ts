@@ -95,6 +95,15 @@ export class LiveCustomerApi {
         await this.auth.accessEvent(actor,"staging_financing_inspected",correlation);
         reply(response,200,await this.staging.financing.status());return true;
       }
+      if (path==="/v1/live/operations/staging-accounting/inspect" && request.method==="POST" && this.staging) {
+        if (actor.role!=="operations") {reply(response,403,{status:"forbidden"});return true;}
+        let body:Body;
+        try {body=await read(request);} catch {reply(response,400,{status:"invalid_body"});return true;}
+        const account=field(body,"accountId"),reason=field(body,"reason").trim();
+        if (!uuid.test(account) || !reason || reason.length>500) {reply(response,400,{status:"invalid_request"});return true;}
+        const report=await this.staging.inspectAccounting(account,actor.id,correlation,reason);
+        reply(response,report ? 200 : 404,report ?? {status:"account_unavailable"});return true;
+      }
       const [,controlled,action]=path.match(/^\/v1\/live\/operations\/reference\/([^/]+)\/(suspend|resume)$/) ?? [];
       if (controlled && request.method==="POST") {
         if (actor.role!=="operations") {reply(response,403,{status:"forbidden"});return true;}
@@ -182,7 +191,8 @@ export class LiveCustomerApi {
       if (request.method==="POST" && resource==="estimate" && this.staging) {
         let body:Body;
         try {body=await read(request);} catch {reply(response,400,{status:"invalid_body"});return true;}
-        reply(response,200,await this.staging.estimate(account,field(body,"instrument"),field(body,"lots")));return true;
+        reply(response,200,await this.staging.estimate(account,field(body,"instrument"),field(body,"lots"),
+          field(body,"side"),field(body,"holdingDays")));return true;
       }
       if (request.method==="GET" && resource==="valuation" && this.staging) {
         reply(response,200,{environment:this.environment,valuation:await this.staging.valuation(account)});return true;

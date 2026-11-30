@@ -38,6 +38,10 @@ const storage:ExecutionPersistence<Filled>={
         ('commission','broker','broker_control','commission',$4::numeric)
       ) j(kind,book,debit,credit,amount) WHERE b.account_id=$1 AND j.amount>0`,
     [request.account,executionId,plan.realizedPnl,plan.commissionAmount]);
+    if (fxEvidence) await client.query(`INSERT INTO vexel_live.journals
+      (account_id,event_id,kind,chart_id,entity,currency,debit,credit,amount,functional_period_id,book)
+      SELECT $1,$2,l.*,'broker' FROM vexel_live.functional_trade_lines($2,$3,$4) l`,
+    [request.account,executionId,fxEvidence.functionalPnl ?? null,fxEvidence.functionalCommission ?? null]);
     await client.query("INSERT INTO vexel_live.audit_outbox(event_id,kind,actor,correlation,evidence) VALUES($1,'trade.executed.v1',$2,$3,$4)",
       [executionId,actor,correlation,{orderId,positionId,quoteId:request.quote,priceOrigin:"test_fixture",specificationId:plan.contractVersion,
         entitlementId:plan.entitlementVersion,executionPolicyId:plan.policyVersion,riskPolicyId:plan.riskVersion}]);

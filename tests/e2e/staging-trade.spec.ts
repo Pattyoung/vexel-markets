@@ -23,7 +23,7 @@ test("customer sees a posted rollover and its conversion evidence in the termina
   const database=process.env.STAGING_E2E_DATABASE_URL;
   test.skip(!database,"Requires the isolated PostgreSQL test service");
   test.setTimeout(90000);
-  const origin="http://localhost:3102",financingCutoff=new Date(Date.now()+16000);
+  const origin="http://localhost:3102",financingCutoff=new Date(Date.now()+22000);
   const fixture=await browserStaging(database!,origin,undefined,true,
     {currency:"USD",primaryProfit:"EUR",secondaryProfit:"EUR",financingCutoff});
   try {
@@ -48,6 +48,11 @@ test("customer sees a posted rollover and its conversion evidence in the termina
     await page.getByRole("combobox",{name:"Action",exact:true}).selectOption("login");
     await page.getByRole("button",{name:"Continue"}).click();
     await page.getByLabel("Trading account").selectOption(fixture.account);
+    await page.getByRole("button",{name:/STAGE-CFD/}).click();
+    await page.getByLabel("Volume (lots)").fill("1");
+    await expect(page.getByText("Estimated financing 4.13 USD across configured rollovers")).toBeVisible();
+    await page.getByLabel("Estimated holding period").selectOption("7");
+    await expect(page.getByText("Estimated financing 4.13 USD across configured rollovers")).toBeVisible();
     await expect(page.getByRole("heading",{name:"Financing history"})).toBeVisible();
     await expect(page.getByText(/Posted · .*3 chargeable days · 3.75 EUR → 4.13 USD · EUR\/USD bid 1.1/))
       .toBeVisible({timeout:30000});

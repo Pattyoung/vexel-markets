@@ -25,6 +25,8 @@ type Transaction={event_id:string;kind:string;amount:string;currency:string};
 type History={position_id:string;price:string;delta:string;pnl:string;commission:string;executed_at:string;
   fx_evidence?:{pnl:Conversion;commission:Conversion}};
 type Financing={id:string;cutoff:string;posted_at:string|null;evidence:{fx:Conversion;days:number}};
+type FinancingEstimate={status:string;amount?:string;currency?:string;pricedAt?:string;
+  windows?:{cutoff:string;days:number;rate:string;fx:Conversion}[]};
 type Instruction={id:string;kind:string;side:string;instrument_id:string;position_id:string|null;state:string;revision:number;
   terms:Record<string,string>;last_decision:string};
 type Snapshot={type:string;environment:"live"|"staging_test";accountId?:string;sequence?:string;accounts:Account[];
@@ -68,7 +70,8 @@ export function LiveTerminal(){
   const [editing,setEditing]=useState<Instruction>();
   const [protection,setProtection]=useState<Position>();
   const [pinned,setPinned]=useState<TestQuote>();
-  const [estimate,setEstimate]=useState<{status:string;margin?:string;commission?:string;currency?:string}>();
+  const [estimate,setEstimate]=useState<{status:string;margin?:string;commission?:string;currency?:string;financing?:FinancingEstimate}>();
+  const [holdingDays,setHoldingDays]=useState("");
   const [closing,setClosing]=useState<Position>();
   const pending=useRef<{fingerprint:string;key:string;path:string;body:Record<string,string> }|undefined>(undefined);
   const accounts=snapshot?.accounts ?? [];
@@ -141,9 +144,9 @@ export function LiveTerminal(){
     if (!staging || !session || !selectedAccount || !selectedInstrument || !lots) return;
     let active=true;
     const timer=setTimeout(()=>void liveRequest<typeof estimate>("accounts/"+selectedAccount+"/estimate",session.accessToken,
-      {instrument:selectedInstrument,lots}).then(result=>{if(active)setEstimate(result);}).catch(()=>{}),200);
+      {instrument:selectedInstrument,lots,side,holdingDays}).then(result=>{if(active)setEstimate(result);}).catch(()=>{}),200);
     return ()=>{active=false;clearTimeout(timer);};
-  },[staging,session,selectedAccount,selectedInstrument,lots,displayQuote]);
+  },[staging,session,selectedAccount,selectedInstrument,lots,side,holdingDays,displayQuote]);
 
   async function authenticate(event:FormEvent<HTMLFormElement>){
     event.preventDefault();setSubmitting(true);setMessage("");
@@ -275,6 +278,22 @@ export function LiveTerminal(){
               {" · "}{spec.financingTerms.currency} · {spec.financingTerms.method.replaceAll("_"," ")} · {spec.financingTerms.timezone}</p>}
             {spec?.nextFinancing && <p>Next rollover {new Date(spec.nextFinancing.cutoff).toISOString()}
               {" · "}{spec.nextFinancing.days} chargeable days</p>}
+            {spec?.financingTerms && <>
+              <label>Estimated holding period
+                <select value={holdingDays} onChange={event=>setHoldingDays(event.target.value)}>
+                  <option value="">Next configured rollover</option>
+                  <option value="1">24 hours</option>
+                  <option value="7">7 days</option>
+                  <option value="30">30 days</option>
+                </select>
+              </label>
+              {estimate?.financing?.status==="estimated"
+                ? <div><p>Estimated financing {estimate.financing.amount} {estimate.financing.currency} across configured rollovers</p>
+                    <p>Rates as of {estimate.financing.pricedAt ? new Date(estimate.financing.pricedAt).toISOString() : "unavailable"}</p>
+                    {estimate.financing.windows?.map(window=><p key={window.cutoff}>{new Date(window.cutoff).toISOString()}
+                      {" · "}{window.days} chargeable days · {conversionText(window.fx)}</p>)}</div>
+                : estimate && <p>Financing estimate unavailable</p>}
+            </>}
             <button className="action" disabled={!account?.eligible || !orderQuote || estimate?.status!=="estimated" || submitting}
               onClick={()=>{if(orderQuote)void submit("orders",{type:"market",side,lots,instrument:orderQuote.instrumentId,quote:orderQuote.quoteId,
                 price:side==="buy" ? orderQuote.ask : orderQuote.bid});}}>Submit test market order</button>

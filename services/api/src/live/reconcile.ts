@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
+import { sumFxResiduals } from "./fx-residuals";
 
 /** Source-driven reconstruction. Run within a repeatable-read transaction for a stable cutoff. */
-export async function reconcileLiveAccount(client:PoolClient,account:string,executableMarks?:readonly string[]) {
+export async function reconcileLiveAccount(client:PoolClient,account:string,executableMarks?:readonly string[],includeResiduals=false) {
   const {rows}=await client.query(`WITH source AS (
     SELECT f.*,o.request,o.instrument_id,q.bid,q.ask,(s.terms->>'contractSize')::numeric AS contract_size,
       s.terms AS spec,b.currency,(r.terms->>'marginPerLot')::numeric AS per_margin,c.precision,
@@ -38,6 +39,14 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
   ), financing AS (
     SELECT a.id,a.evidence AS actual,vexel_live.financing_evidence(a.batch_id,a.position_id) AS expected
     FROM vexel_live.financing_accruals a JOIN vexel_live.financing_postings p ON p.accrual_id=a.id WHERE a.account_id=$1
+  ), residuals AS (
+    SELECT e.id AS event_id,l.* FROM expected e CROSS JOIN LATERAL (VALUES
+      ('account','pnl',e.expected_pnl_fx),('account','commission',e.expected_fee_fx),
+      ('functional','pnl',e.expected_functional_pnl),('functional','commission',e.expected_functional_fee)
+    ) l(scope,kind,evidence) WHERE $3
+    UNION ALL SELECT f.id,l.* FROM financing f CROSS JOIN LATERAL (VALUES
+      ('account','financing',f.expected->'fx'),('functional','financing',f.expected->'functional')
+    ) l(scope,kind,evidence) WHERE $3
   ), functional_financing_differences AS (
     (SELECT f.id,l.* FROM financing f CROSS JOIN LATERAL vexel_live.functional_financing_line(f.id,f.expected) l
       EXCEPT ALL SELECT j.accrual_id,j.chart_id,j.entity,j.currency,j.debit,j.credit,j.amount
@@ -46,6 +55,15 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     (SELECT j.accrual_id,j.chart_id,j.entity,j.currency,j.debit,j.credit,j.amount
         FROM vexel_live.functional_financing_journals j JOIN financing f ON f.id=j.accrual_id
       EXCEPT ALL SELECT f.id,l.* FROM financing f CROSS JOIN LATERAL vexel_live.functional_financing_line(f.id,f.expected) l)
+  ), expected_functional_trade AS (
+    SELECT e.id AS event_id,l.* FROM expected e CROSS JOIN LATERAL
+      vexel_live.functional_trade_lines(e.id,e.expected_functional_pnl,e.expected_functional_fee) l
+  ), actual_functional_trade AS (
+    SELECT event_id,kind,chart_id,entity,currency,debit,credit,amount,functional_period_id FROM vexel_live.journals
+      WHERE account_id=$1 AND kind IN ('functional_pnl','functional_commission')
+  ), functional_trade_differences AS (
+    (SELECT * FROM expected_functional_trade EXCEPT ALL SELECT * FROM actual_functional_trade)
+    UNION ALL (SELECT * FROM actual_functional_trade EXCEPT ALL SELECT * FROM expected_functional_trade)
   ), expected_postings AS (
     SELECT e.id AS event_id,j.kind,j.book,j.debit,j.credit,j.amount
     FROM expected e CROSS JOIN LATERAL (VALUES
@@ -61,6 +79,7 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
       CROSS JOIN LATERAL vexel_live.financing_lines((f.expected->'fx'->>'amount')::numeric) l
   ), actual_postings AS (
     SELECT event_id,kind,book,debit,credit,amount FROM vexel_live.journals WHERE account_id=$1
+      AND kind NOT IN ('functional_pnl','functional_commission')
   ), posting_differences AS (
     (SELECT * FROM expected_postings EXCEPT ALL SELECT * FROM actual_postings)
     UNION ALL (SELECT * FROM actual_postings EXCEPT ALL SELECT * FROM expected_postings)
@@ -108,6 +127,7 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     UNION ALL SELECT 'posting_mismatch',event_id FROM posting_differences
     UNION ALL SELECT 'financing_evidence_mismatch',id FROM financing WHERE expected IS NULL OR actual IS DISTINCT FROM expected
     UNION ALL SELECT 'functional_financing_posting_mismatch',id FROM functional_financing_differences
+    UNION ALL SELECT 'functional_trade_posting_mismatch',event_id FROM functional_trade_differences
     UNION ALL SELECT CASE WHEN original_pnl IS NULL THEN 'valuation_unavailable' ELSE 'fx_valuation_unavailable' END,position_id
       FROM open_marks WHERE pnl IS NULL
   )
@@ -139,13 +159,20 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     coalesce((SELECT jsonb_agg(to_jsonb(exposure) ORDER BY instrument_id) FROM (
       SELECT instrument_id,asset_class,trim_scale(sum(quantity))::text AS net_lots,trim_scale(sum(abs(quantity)))::text AS gross_lots
       FROM open_marks GROUP BY instrument_id,asset_class) exposure),'[]') AS exposure,
-    coalesce((SELECT jsonb_agg(to_jsonb(exceptions) ORDER BY kind,source_id) FROM exceptions),'[]') AS exceptions`,[account,executableMarks ?? null]);
-  const row=rows[0];
+    coalesce((SELECT jsonb_agg(to_jsonb(exceptions) ORDER BY kind,source_id) FROM exceptions),'[]') AS exceptions,
+    coalesce((SELECT jsonb_agg(r ORDER BY event_id,scope,kind) FROM (
+      SELECT event_id,scope,kind,evidence->>'currency' AS currency,
+        evidence->>'residualNumerator' AS numerator,evidence->>'denominator' AS denominator
+      FROM residuals WHERE (evidence->>'residualNumerator')::numeric<>0 ORDER BY event_id,scope,kind LIMIT 251
+    ) r),'[]') AS residuals`,[account,executableMarks ?? null,includeResiduals]);
+  const {residuals,...row}=rows[0];
   const equity=(await client.query(`SELECT trim_scale($1::numeric+$2::numeric)::text AS equity,
     trim_scale($1::numeric+$2::numeric-$3::numeric)::text AS "freeMargin",
     CASE WHEN $3::numeric>0 THEN trim_scale(round(100*($1::numeric+$2::numeric)/$3::numeric,4))::text END AS "marginLevel"`,
   [row.expectedBalance,row.unrealizedPnl,row.usedMargin])).rows[0];
-  return {...row,...equity,reconciled:row.expectedBalance===row.actualBalance && !row.exceptions.length};
+  const fxResiduals=includeResiduals ? {events:residuals.slice(0,250),totals:residuals.length<=250 ? sumFxResiduals(residuals) : null,
+    truncated:residuals.length>250} : undefined;
+  return {...row,...equity,reconciled:row.expectedBalance===row.actualBalance && !row.exceptions.length,...(fxResiduals ? {fxResiduals} : {})};
 }
 
 export async function recordLiveReconciliation(client:PoolClient,account:string,reviewer:string) {

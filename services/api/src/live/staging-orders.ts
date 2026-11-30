@@ -83,6 +83,29 @@ export class StagingOrders {
     return status;
   }
 
+  async inspectAccounting(account:string,actor:string,correlation:string,reason:string) {
+    const client=await this.pool.connect();
+    try {
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+      const exists=await client.query("SELECT 1 FROM vexel_live.accounts WHERE id=$1",[account]);
+      await client.query(`INSERT INTO vexel_live.audit_outbox(event_id,kind,actor,correlation,evidence)
+        VALUES($1,'staging.accounting.inspected.v1',$2,$3,$4)`,
+      [randomUUID(),actor,correlation,{accountId:account,reason,found:Boolean(exists.rowCount)}]);
+      const marks=exists.rowCount ? await this.executableQuotes(client) : [];
+      const report=exists.rowCount ? await reconcileLiveAccount(client,account,marks.map(mark=>mark.quoteId),true) : undefined;
+      const periods=exists.rowCount ? (await client.query(`SELECT p.id,p.entity,lower(p.effective_window) AS starts_at,
+        upper(p.effective_window) AS ends_at,c.recorded_at AS closed_at
+        FROM vexel_live.functional_accounting_periods p JOIN vexel_live.accounts a ON a.legal_entity=p.entity
+        LEFT JOIN vexel_live.functional_accounting_closures c ON c.period_id=p.id WHERE a.id=$1
+        ORDER BY p.effective_window DESC LIMIT 50`,[account])).rows : [];
+      await client.query("COMMIT");
+      return report ? {...report,periods} : undefined;
+    } catch(error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {client.release();}
+  }
+
   async valuation(account:string){
     const client=await this.pool.connect();
     try {
@@ -177,7 +200,7 @@ export class StagingOrders {
     }
   }
 
-  async estimate(account:string,instrument:string,lots:string){
+  async estimate(account:string,instrument:string,lots:string,side:string,holdingDays:string){
     const quantity=atoms(lots);
     if (!uuid.test(instrument) || !quantity) return {status:"invalid_volume"};
     const {rows:[row]}=await this.pool.query(`SELECT q.*,a.currency,c.precision FROM (${quotes}) q
@@ -195,8 +218,38 @@ export class StagingOrders {
       CASE WHEN $3::jsonb ? 'fx' THEN (abs((vexel_live.convert_fx($5,-original,$6,$7,$4,statement_timestamp())->>'amount')::numeric))::text
         ELSE trim_scale(round(original,$4))::text END AS commission FROM fee`,
     [lots,row.risk.marginPerLot,row.spec,row.precision,row.spread_version_id,row.spec.commission?.currency ?? row.currency,row.currency,row.ask]);
-    if (estimate.commission===null) return {status:"unavailable"};
-    return {status:"estimated",...estimate,currency:row.currency};
+    const financing=await this.estimateFinancing(row,lots,side,holdingDays);
+    if (estimate.commission===null) return {status:"unavailable",financing};
+    return {status:"estimated",...estimate,currency:row.currency,financing};
+  }
+
+  private async estimateFinancing(row:Record<string,any>,lots:string,side:string,holdingDays:string) {
+    if (row.spec.financing==="none") return {status:"not_applicable"};
+    if (!["buy","sell"].includes(side) || (holdingDays!=="" && !/^(?:[1-9]|[12][0-9]|30)$/.test(holdingDays))) {
+      return {status:"unavailable",reason:"invalid_estimate_inputs"};
+    }
+    const {rows:[value]}=await this.pool.query(`WITH inputs AS (
+      SELECT statement_timestamp() AS as_of,$1::jsonb AS spec,$2::numeric AS quantity,$3::numeric AS entry,
+        $4::uuid AS version,$5::text AS currency,$6::int AS precision,$7::int AS horizon
+    ), schedule AS (
+      SELECT i.*,w.* FROM inputs i CROSS JOIN LATERAL vexel_live.financing_windows(spec->'financing') w
+      WHERE vexel_live.valid_financing(spec->'financing') AND cutoff>as_of AND days>0
+        AND (horizon IS NULL OR cutoff<=as_of+horizon*interval '24 hours')
+      ORDER BY cutoff LIMIT (SELECT CASE WHEN horizon IS NULL THEN 1 ELSE 32 END FROM inputs)
+    ), estimate AS (
+      SELECT cutoff,days,trim_scale(a.rate)::text AS rate,vexel_live.convert_fx(version,a.original_amount,
+        spec->'financing'->>'currency',currency,precision,as_of) AS fx
+      FROM schedule CROSS JOIN LATERAL vexel_live.financing_amount(spec->'financing',quantity,entry,
+        (spec->>'contractSize')::numeric,days) a
+    ) SELECT (SELECT as_of FROM inputs) AS "pricedAt",
+      CASE WHEN count(*)>0 AND bool_and(fx IS NOT NULL) THEN
+        trim_scale(sum((fx->>'amount')::numeric))::text END AS amount,
+      coalesce(jsonb_agg(to_jsonb(estimate) ORDER BY cutoff),'[]') AS windows
+    FROM estimate`,[row.spec,side==="sell" ? "-"+lots : lots,side==="sell" ? row.bid : row.ask,
+      row.spread_version_id,row.currency,row.precision,holdingDays || null]);
+    if (!value.windows.length) return {status:"unavailable",reason:"no_configured_rollover"};
+    if (value.amount===null) return {status:"unavailable",reason:"fx_unavailable",pricedAt:value.pricedAt};
+    return {status:"estimated",...value,currency:row.currency,holdingDays:holdingDays || null};
   }
 
   async chart(instrument:string,frame:string) {

@@ -10,7 +10,7 @@ test.each([
   {currency:"USD",primaryProfit:"EUR",secondaryProfit:"JPY",primaryPnl:"53.9",secondaryPnl:"-0.73",fee:"2.22",balance:"1098.19"},
   {currency:"EUR",primaryProfit:"USD",secondaryProfit:"JPY",primaryPnl:"44.14",secondaryPnl:"-0.65",fee:"2",balance:"1079.63"},
 ])("settles and independently reconciles signed FX in a $currency account",async terms=>{
-  const fixture=await browserStaging(process.env.DATABASE_URL!,"http://localhost:3102",stagingTerminal,true,terms);
+  const fixture=await browserStaging(process.env.DATABASE_URL!,"http://localhost:3102",stagingTerminal,true,{...terms,functionalPosting:true});
   try {
     const email="staging-fx@example.test",password="stage-only-passphrase",secondary=fixture.secondary!;
     let access="";
@@ -99,10 +99,30 @@ test.each([
         (id,entitlement_id,provider,provider_symbol,observation_id,base,quote,bid,ask,source_at,provenance)
         SELECT gen_random_uuid(),entitlement_id,provider,provider_symbol,'updated-eur-usd',base,quote,1.20,1.21,clock_timestamp(),provenance
         FROM vexel_live.fx_observations WHERE provider_symbol='EUR/USD'`);
-      expect(await reconcileLiveAccount(client,fixture.account)).toMatchObject({
+      const report=await reconcileLiveAccount(client,fixture.account,undefined,true);
+      expect(report).toMatchObject({
         reconciled:true,exceptions:[],usedMargin:"0",expectedBalance:terms.balance,actualBalance:terms.balance,
       });
+      if (terms.currency==="USD") expect(report.fxResiduals).toMatchObject({truncated:false,totals:expect.arrayContaining([
+        {scope:"account",currency:"USD",numerator:"11",denominator:"2600"},
+      ])});
+      const {rows:postings}=await client.query(`SELECT kind,debit,credit,amount::text,currency FROM vexel_live.journals
+        WHERE event_id=$1 AND kind LIKE 'functional_%' ORDER BY kind`,[partialResult.executionId]);
+      expect(postings).toEqual([
+        {kind:"functional_commission",debit:"broker_control",credit:"commission",amount:"0.86",currency:"GBP"},
+        {kind:"functional_pnl",debit:"dealing",credit:"broker_control",
+          amount:terms.currency==="USD" ? "41.65" : "37.523",currency:"GBP"},
+      ]);
+      await fixture.closeFunctionalPeriod();
+      const blockedKey=randomUUID(),blockedQuote=await fixture.quote("101","101.02");
+      expect(await call(account+"/orders",{...buy,quote:blockedQuote,price:"101.02"},blockedKey,503)).toMatchObject({status:"unavailable"});
+      expect((await client.query("SELECT 1 FROM vexel_live.orders WHERE request_key=$1",[blockedKey])).rowCount).toBe(0);
+      expect(await reconcileLiveAccount(client,fixture.account)).toMatchObject({reconciled:true,actualBalance:terms.balance});
       await client.query("BEGIN");
+      await client.query("ALTER TABLE vexel_live.journals DISABLE TRIGGER immutable_history");
+      await client.query("UPDATE vexel_live.journals SET amount=1 WHERE kind='functional_pnl' AND event_id=$1",[partialResult.executionId]);
+      expect(await reconcileLiveAccount(client,fixture.account)).toMatchObject({reconciled:false,
+        exceptions:expect.arrayContaining([expect.objectContaining({kind:"functional_trade_posting_mismatch",source_id:partialResult.executionId})])});
       await client.query("ALTER TABLE vexel_live.fills DISABLE TRIGGER immutable_history");
       await client.query("UPDATE vexel_live.fills SET fx_evidence=jsonb_set(fx_evidence,'{pnl,amount}','\"0\"') WHERE id=$1",
         [partialResult.executionId]);

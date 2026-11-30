@@ -8,7 +8,7 @@ import { reconcileLiveAccount } from "../src/live/reconcile";
 jest.setTimeout(90000);
 
 test("posts one FX-aware financing accrual per eligible position and reconstructs both books",async()=>{
-  const financingCutoff=new Date(Date.now()+11000);
+  const financingCutoff=new Date(Date.now()+20000);
   const fixture=await browserStaging(process.env.DATABASE_URL!,"http://localhost:3102",stagingTerminal,true,
     {currency:"USD",primaryProfit:"EUR",secondaryProfit:"EUR",financingCutoff});
   try {
@@ -36,10 +36,15 @@ test("posts one FX-aware financing accrual per eligible position and reconstruct
     ]));
     expect(await fetch("http://127.0.0.1:"+fixture.port+"/v1/live/operations/staging-financing",
       {headers:{Authorization:"Bearer "+access}}).then(response=>response.status)).toBe(403);
-    await fixture.fxPair("EUR","USD","1.10","1.11");
-    await fixture.fxPair("EUR","GBP","0.85","0.86");
     const account="accounts/"+fixture.account;
     const quote=await fixture.quote("100","100.02");
+    const estimate={instrument:fixture.instrument,lots:"0.5",side:"buy",holdingDays:"1"};
+    expect(await call(account+"/estimate",estimate)).toMatchObject({financing:{status:"unavailable",reason:"fx_unavailable"}});
+    await fixture.fxPair("EUR","USD","1.10","1.11");
+    await fixture.fxPair("EUR","GBP","0.85","0.86");
+    expect(await call(account+"/estimate",estimate)).toMatchObject({status:"estimated",financing:{status:"estimated",amount:"2.07",
+      windows:[expect.objectContaining({days:3,rate:"1.25",fx:expect.objectContaining({sourceAmount:"1.88"})})]}});
+    expect(await call(account+"/estimate",{...estimate,lots:"1",side:"sell"})).toMatchObject({financing:{amount:"-6.66"}});
     const order={type:"market",instrument:fixture.instrument,quote,lots:"1"};
     const long=await call(account+"/orders",{...order,side:"buy",price:"100.02"});
     expect(long).toMatchObject({status:"filled"});

@@ -101,3 +101,5 @@ A staging risk version can opt into `pendingMargin=reserve_fixed_v1`. Working an
 Reconciliation reconstructs active reservations from immutable instruction history and compares them with the working-order projection. A mismatch is surfaced as an exception and blocks admission.
 
 Multi-instrument stop-out requires a shared `portfolioLiquidation` identifier and matching liquidation settings across every applicable risk version. Instrument locks follow the account lock in UUID order. Each iteration closes one selected position or approved quantity through the existing writer. A committed close wakes reevaluation. Incompatible policies and unavailable governed marks block liquidation.
+
+Migration 020 adds the discovery catalogue, governed quote checking and tick-value staging contracts. Reapply the live customer grants after migration. See [Multi-asset catalogue and market data](MULTI_ASSET_CATALOGUE.md) for adapter configuration, session windows and entitlement boundaries.

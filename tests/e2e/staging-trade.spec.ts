@@ -88,6 +88,13 @@ test("customer submits a reconciled staging trade from the terminal",async({page
     await page.getByRole("button",{name:"Continue"}).click();
     await expect(page.getByText("Isolated staging · Test fixtures · No real money")).toBeVisible();
     await page.getByLabel("Trading account").selectOption(fixture.account);
+    await page.getByLabel("Asset class").selectOption("energies");
+    await page.getByLabel("Search instruments").fill("West Texas");
+    await page.getByRole("button",{name:/WTI/}).click();
+    await expect(page.getByText("Catalogue reference only. Trading specifications await approval.")).toBeVisible();
+    await page.getByRole("button",{name:"Add to watchlist"}).click();
+    await expect(page.getByRole("button",{name:"Remove from watchlist"})).toBeVisible();
+    await page.getByLabel("Asset class").selectOption("");
     await page.getByLabel("Search instruments").fill("STAGE");
     await page.getByRole("button",{name:/STAGE-CFD/}).click();
     await expect(page.getByText(/Test executable 100 \/ 100.02/)).toBeVisible();

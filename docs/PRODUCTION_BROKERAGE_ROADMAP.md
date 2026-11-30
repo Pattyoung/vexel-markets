@@ -69,3 +69,5 @@ The controlled staging gateway now connects the customer terminal to the shared 
 | Disabled by release gate | Commercial orders, commercial pricing and funding. No demo or staging fixture can acquire commercial authority. |
 
 See [isolated execution and evidence](LIVE_DATABASE_AND_EXECUTION_EVENTS.md).
+
+Migration 020 added an eight-category discovery catalogue and an isolated tick-value trade path. Commercial instrument activation, licensed pricing, tiered and maintenance margin, leverage overrides and concentration limits remain open.

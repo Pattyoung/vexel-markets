@@ -2,6 +2,7 @@
 -- Run as vexel_live_migrator after live migration 007 on the dedicated database.
 GRANT USAGE ON SCHEMA vexel_live TO vexel_live_runtime,vexel_live_feed;
 GRANT SELECT ON vexel_live.environment TO vexel_live_runtime,vexel_live_feed;
+GRANT SELECT ON vexel_live.catalogue_instruments TO vexel_live_runtime;
 GRANT SELECT,INSERT ON vexel_live.identities TO vexel_live_runtime;
 GRANT SELECT,INSERT,UPDATE ON vexel_live.credentials,vexel_live.sessions,vexel_live.identity_challenges,vexel_live.identity_throttle TO vexel_live_runtime;
 GRANT SELECT,INSERT ON vexel_live.refresh_history TO vexel_live_runtime;

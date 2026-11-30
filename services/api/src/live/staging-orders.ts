@@ -49,8 +49,15 @@ export class StagingOrders {
   }
 
   async catalog() {
-    return (await this.pool.query(`SELECT i.id,i.symbol,i.asset_class,'staging_test_only' AS trading_status,
-      CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('contractSize',s.terms->>'contractSize','minLots',s.terms->>'minLots',
+    return (await this.pool.query(`SELECT i.id,i.symbol,i.asset_class,i.category,i.display_name,i.underlying,
+      CASE WHEN s.id IS NULL THEN 'specification_required'
+        WHEN NOT vexel_live.instrument_session(s.terms,statement_timestamp()) THEN 'market_closed'
+        ELSE 'staging_test_only' END AS trading_status,
+      CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('version',s.id,'method',s.terms->>'method',
+        'baseCurrency',s.terms->>'baseCurrency','quoteCurrency',s.terms->>'quoteCurrency','marginCurrency',s.terms->>'marginCurrency',
+        'tickValue',s.terms->>'tickValue','pricePrecision',s.terms->>'pricePrecision','volumePrecision',s.terms->>'volumePrecision',
+        'orderTypes',s.terms->'orderTypes','minimumStopDistance',s.terms->>'minimumStopDistance',
+        'contractSize',s.terms->>'contractSize','minLots',s.terms->>'minLots',
         'maxLots',s.terms->>'maxLots','lotStep',s.terms->>'lotStep','profitCurrency',s.terms->>'profitCurrency',
         'commissionPerLot',s.terms->>'commissionPerLot','financing',s.terms->>'financing',
         'financingTerms',CASE WHEN jsonb_typeof(s.terms->'financing')='object' THEN (s.terms->'financing')-'windows'::text END,
@@ -59,8 +66,8 @@ export class StagingOrders {
           WHERE w.cutoff>statement_timestamp() AND w.days>0 ORDER BY w.cutoff LIMIT 1),
         'tick',s.terms->'pricing'->>'tick',
         'sessionFrom',s.terms->>'sessionFrom','sessionTo',s.terms->>'sessionTo') END AS specification
-      FROM vexel_live.instruments i LEFT JOIN vexel_live.effective_trading_versions s ON s.instrument_id=i.id AND s.kind='specification'
-      ORDER BY i.symbol LIMIT 500`)).rows;
+      FROM vexel_live.catalogue_instruments i LEFT JOIN vexel_live.effective_trading_versions s ON s.instrument_id=i.id AND s.kind='specification'
+      ORDER BY (s.id IS NULL),i.symbol LIMIT 500`)).rows;
   }
 
   async executableQuotes(database:Pool|PoolClient=this.pool) {
@@ -212,12 +219,13 @@ export class StagingOrders {
   async estimate(account:string,instrument:string,lots:string,side:string,holdingDays:string){
     const quantity=atoms(lots);
     if (!uuid.test(instrument) || !quantity) return {status:"invalid_volume"};
-    const {rows:[row]}=await this.pool.query(`SELECT q.*,a.currency,c.precision FROM (${quotes}) q
+    const {rows:[row]}=await this.pool.query(`SELECT q.*,a.currency,c.precision,
+      trim_scale(vexel_live.contract_multiplier(q.spec))::text AS multiplier FROM (${quotes}) q
       JOIN vexel_live.current_account_eligibility a ON a.account_id=$1 AND a.eligible
       JOIN vexel_live.account_books b ON b.account_id=a.account_id
       JOIN vexel_live.charts c ON c.id=b.chart_id AND c.active_window @> clock_timestamp()
       WHERE q.instrument_id=$2`,[account,instrument]);
-    if (!row || !verifiedQuote(row) || row.spec.method!=="linear" ||
+    if (!row || !verifiedQuote(row) || !row.multiplier ||
       (!row.spec.fx && row.spec.profitCurrency!==row.currency) || !atoms(row.risk.marginPerLot)) return {status:"unavailable"};
     const [min,max,step]=[row.spec.minLots,row.spec.maxLots,row.spec.lotStep].map(atoms);
     if (!min || !max || !step || quantity<min || quantity>max || quantity%step) return {status:"invalid_volume"};
@@ -235,7 +243,7 @@ export class StagingOrders {
       const marks=await this.executableQuotes(client);
       const report=await reconcileLiveAccount(client,account,marks.map(mark=>mark.quoteId));
       const {rows:[projection]}=report.reconciled && report.equity!==null && marks.some(mark=>mark.quoteId===row.id)
-        && atoms(row.spec.contractSize) ? await client.query(`WITH input AS (
+        ? await client.query(`WITH input AS (
           SELECT -($1::numeric-$2::numeric)*$3::numeric*$4::numeric AS spread
         ), valued AS (
           SELECT CASE WHEN $10 THEN (vexel_live.convert_fx($11,spread,$12,$13,$14,statement_timestamp())->>'amount')::numeric
@@ -244,7 +252,7 @@ export class StagingOrders {
         SELECT trim_scale($5::numeric+spread-$6::numeric)::text AS equity,
           trim_scale($7::numeric+$8::numeric)::text AS "usedMargin",
           trim_scale($5::numeric+spread-$6::numeric-$7::numeric-$8::numeric-$9::numeric)::text AS "availableMargin"
-        FROM valued`,[row.ask,row.bid,lots,row.spec.contractSize,report.equity,estimate.commission,report.usedMargin,
+        FROM valued`,[row.ask,row.bid,lots,row.multiplier,report.equity,estimate.commission,report.usedMargin,
         estimate.margin,report.pendingMargin,Boolean(row.spec.fx),row.spread_version_id,row.spec.profitCurrency,row.currency,row.precision])
         : {rows:[]};
       await client.query("COMMIT");

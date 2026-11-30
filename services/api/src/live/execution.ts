@@ -148,7 +148,8 @@ export class LiveExecution {
     if (!authority) return reject("instrument_authority_unavailable");
     const {rows:[quote]}=await client.query(`SELECT q.*,trim_scale(q.bid)::text AS bid,trim_scale(q.ask)::text AS ask,
       trim_scale(q.reference_bid)::text AS reference_bid,trim_scale(q.reference_ask)::text AS reference_ask,
-      clock_timestamp() AS now FROM vexel_live.quotes q WHERE q.instrument_id=$1 ORDER BY q.sequence DESC LIMIT 1`,[order.instrument]);
+      clock_timestamp() AS now,vexel_live.instrument_session($2,statement_timestamp()) AS open
+      FROM vexel_live.quotes q WHERE q.instrument_id=$1 ORDER BY q.sequence DESC LIMIT 1`,[order.instrument,authority.spec]);
     const orderId=randomUUID();
     const record=(reason:string,decision:string)=>client.query(`INSERT INTO vexel_live.orders
       (id,account_id,instrument_id,customer_id,correlation_id,request_key,fingerprint,quote_id,approval_id,decision,reason,request)
@@ -164,7 +165,7 @@ export class LiveExecution {
     };
     if (quote.origin!=="test_fixture" || quote.entitlement_id!==authority.entitlement_id || quote.spread_version_id!==authority.spec_id
       || quote.provider!==entitlement.provider || quote.feed!==entitlement.feed || quote.provider_symbol!==entitlement.providerSymbol
-      || spec.provider!==quote.provider || spec.feed!==quote.feed || !validPricing(p) || !sessionActive(spec) || !sessionActive(entitlement)
+      || spec.provider!==quote.provider || spec.feed!==quote.feed || !validPricing(p) || !quote.open || !sessionActive(entitlement)
       || quote.source_at>quote.received_at || quote.received_at>quote.now || quote.valid_until<=quote.now
       || quote.valid_until.getTime()>quote.source_at.getTime()+p.maxAgeMs) {
       await record("quote_unavailable","rejected");
@@ -202,12 +203,14 @@ export class LiveExecution {
       return {status:"requote",orderId,offer:{id,quoteId:quote.id,price:executablePrice}};
     }
     const writer=new ExecutionWriter(undefined,{evaluate:async(db,req,position)=>{
+      const {rows:[contract]}=await db.query(`SELECT trim_scale(vexel_live.contract_multiplier($1))::text AS multiplier`,[spec]);
       const governedFx=spec.fx!==undefined;
       const feeCurrency=spec.commission?.currency ?? account.currency;
       if (spec.fx?.exposure!==undefined && (spec.fx.exposure!=="deferred_commission_test_receivable_v1" ||
         spec.fx.functionalPosting!==true || !spec.commission?.currency || feeCurrency===spec.fx.functionalCurrency)) return;
       if (execution.model!=="instant" || execution.exactPrice!==true || execution.rounding!=="half_away_from_zero"
-        || spec.method!=="linear"
+        || !contract.multiplier || (!req.positionId && !instructionId && spec.orderTypes!==undefined &&
+          (!Array.isArray(spec.orderTypes) || !spec.orderTypes.includes("market")))
         || (!governedFx && (spec.profitCurrency!==account.currency || spec.commission!==undefined))
         || (governedFx && (![spec.profitCurrency,feeCurrency].every(value=>typeof value==="string" && /^[A-Z]{3}$/.test(value))))
         || ![spec.contractSize,spec.minLots,spec.maxLots,spec.lotStep,risk.marginPerLot,risk.maxAccountLots,risk.maxGrossLots].every(atoms)
@@ -219,6 +222,8 @@ export class LiveExecution {
           AND ($1::jsonb->'financing'->>'currency'=$2 OR $1::jsonb ? 'fx') AS valid`,[spec,account.currency]);
         if (!schedule.valid) return;
       }
+      if (spec.method==="tick_value_v1" && (spec.commission?.method==="percent_notional" ||
+        spec.financing?.method==="annual_percent")) return;
       const lots=atoms(req.lots)!;
       if (lots<atoms(spec.minLots)! || lots>atoms(spec.maxLots)! || lots%atoms(spec.lotStep)!!==0n) return "risk_rejected";
       if (portfolio.length>1 && !position) {
@@ -284,7 +289,7 @@ export class LiveExecution {
         ) AS funded, (t.account_lots+p.account_lots+$4::numeric<=$14::numeric
           AND t.gross_lots+p.gross_lots+$4::numeric<=$15::numeric) AS exposure_available,
         p.reserved>0 AS reservations
-      FROM totals t CROSS JOIN pending p CROSS JOIN settled x LEFT JOIN selected s ON true`,[req.account,req.instrument,req.positionId ?? null,req.lots,spec.contractSize,
+      FROM totals t CROSS JOIN pending p CROSS JOIN settled x LEFT JOIN selected s ON true`,[req.account,req.instrument,req.positionId ?? null,req.lots,contract.multiplier,
         risk.marginPerLot,account.precision,req.price,spec,account.balance,quote.bid,quote.ask,report.unrealizedPnl,
         risk.maxAccountLots,risk.maxGrossLots,authority.spec_id,spec.profitCurrency,feeCurrency,governedFx,account.currency,instructionId ?? null]);
       if (governedFx && !amounts.fx_available) return "fx_conversion_unavailable";

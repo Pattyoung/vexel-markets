@@ -87,6 +87,8 @@ export class StagingInstructions {
       const marks=await this.marks(client);
       const mark=marks.find(q=>q.instrumentId===instrument);
       if (!authority || !mark) return reject("automation_authority_unavailable");
+      if (authority.specification.orderTypes!==undefined && (!Array.isArray(authority.specification.orderTypes) ||
+        !authority.specification.orderTypes.includes(kind))) return reject("order_type_unavailable");
       const fields=["specification_id","execution_policy_id","risk_policy_id","entitlement_id"];
       if (existing && fields.some(field=>existing[field]!==authority[field])) return reject("instruction_policy_changed");
       const terms:TriggerTerms={};
@@ -98,6 +100,9 @@ export class StagingInstructions {
       }
       const tick=atoms(authority.specification.pricing?.tick);
       if (!tick) return reject("automation_authority_unavailable");
+      const minimum=authority.specification.minimumStopDistance;
+      const stopDistance=minimum===undefined ? 0n : atoms(minimum);
+      if (stopDistance===undefined) return reject("stop_policy_unavailable");
       if (kind==="protection") {
         if (authority.execution.protectionGap!=="current_only") return reject("protection_policy_unavailable");
         const {rows:[position]}=await client.query(`SELECT remaining::text FROM vexel_live.positions
@@ -110,6 +115,8 @@ export class StagingInstructions {
           if (!value) continue;
           const level=atoms(value);
           if (!level || level%tick) return reject("invalid_price_step");
+          if ((name==="trail" ? level : level>=price ? level-price : price-level)<stopDistance)
+            return reject("below_minimum_stop_distance");
           if ((name==="stopLoss" && (side==="buy" ? level<=price : level>=price)) ||
               (name==="takeProfit" && (side==="buy" ? level>=price : level<=price))) return reject("invalid_protection_level");
           terms[name]=value;
@@ -132,6 +139,11 @@ export class StagingInstructions {
         for (const name of (kind==="stop_limit" ? ["trigger","limit"] : [kind==="limit" ? "limit" : "trigger"]) as ("limit"|"trigger")[]) {
           const value=text(body[name]), level=atoms(value);
           if (!level || level%tick) return reject("invalid_price_step");
+          if (name==="trigger") {
+            const current=atoms(side==="buy" ? mark.ask : mark.bid)!;
+            const distance=side==="buy" ? level-current : current-level;
+            if (minimum!==undefined && distance<stopDistance) return reject("below_minimum_stop_distance");
+          }
           terms[name]=value;
         }
         if (authority.risk.pendingMargin==="reserve_fixed_v1") {

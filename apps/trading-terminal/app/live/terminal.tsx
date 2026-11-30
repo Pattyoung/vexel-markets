@@ -8,7 +8,10 @@ type Account={account_id:string;currency:string;eligible:boolean;balance:string;
 type Price={bid:string;ask:string;provider?:string;validUntil?:string};
 type TestQuote=Price & {quoteId:string;instrumentId:string;spread:string;referenceBid:string;referenceAsk:string;priceOrigin:"test_fixture";validUntil:string};
 type Instrument={id:string;symbol:string;asset_class:string;reference?:Price|null;indicative?:Price|null;testQuote?:TestQuote|null;
+  category?:string;display_name?:string;underlying?:string;trading_status?:string;
   specification?:{contractSize?:string;minLots?:string;maxLots?:string;lotStep?:string;profitCurrency?:string;commissionPerLot?:string;
+    version?:string;method?:string;tickValue?:string;minimumStopDistance?:string;orderTypes?:string[];
+    baseCurrency?:string;quoteCurrency?:string;marginCurrency?:string;
     financing?:string;financingTerms?:{longRate:string;shortRate:string;currency:string;method:string;timezone:string};
     nextFinancing?:{cutoff:string;days:number};
     tick?:string;sessionFrom?:string;sessionTo?:string}};
@@ -35,7 +38,8 @@ type Snapshot={type:string;environment:"live"|"staging_test";accountId?:string;s
   instruments:Instrument[];positions?:Position[];orders?:Order[];requotes?:Offer[];valuation?:Valuation;transactions?:Transaction[];
   history?:History[];instructions?:Instruction[];financing?:Financing[]};
 
-const categories:Record<string,string>={forex:"Forex",metals:"Metals",energies:"Energies",indices:"Indices",stocks:"Stock CFDs",crypto:"Cryptocurrency CFDs"};
+const categories:Record<string,string>={forex:"All forex",forex_major:"Forex majors",forex_minor:"Forex minors",
+  forex_exotic:"Forex exotics",metals:"Metals",energies:"Energies",indices:"Indices",stocks:"Stock CFDs",crypto:"Cryptocurrency CFDs"};
 
 function conversionText(evidence:Conversion){
   const rates=evidence.legs.map(leg=>`${leg.base}/${leg.quote} ${leg.side} ${leg.rate}`);
@@ -60,6 +64,8 @@ export function LiveTerminal(){
   const [message,setMessage]=useState("");
   const [submitting,setSubmitting]=useState(false);
   const [search,setSearch]=useState("");
+  const [watchlist,setWatchlist]=useState<string[]>([]);
+  const [watchlistOnly,setWatchlistOnly]=useState(false);
   const [category,setCategory]=useState("");
   const [frame,setFrame]=useState("1m");
   const [bars,setBars]=useState<Bar[]>([]);
@@ -197,7 +203,9 @@ export function LiveTerminal(){
     finally {setSession(undefined);setAccountId("");setSnapshot(undefined);setPinned(undefined);setClosing(undefined);pending.current=undefined;setConnection("Signed out");}
   }
 
-  const visible=instruments.filter(row=>(!category || row.asset_class===category) && row.symbol.toLowerCase().includes(search.toLowerCase()));
+  const visible=instruments.filter(row=>(!category || row.asset_class===category || row.category===category)
+    && (!watchlistOnly || watchlist.includes(row.id))
+    && [row.symbol,row.display_name,row.underlying].some(value=>value?.toLowerCase().includes(search.trim().toLowerCase())));
   const orderQuote=pinned ?? quote;
   const valuation=detail?.valuation;
   return <section className="terminal-main space-y-4">
@@ -232,11 +240,12 @@ export function LiveTerminal(){
       </section>
       <div className="trading-grid">
         <section className="panel space-y-3 p-4">
-          <h2>Watchlist</h2>
+          <h2>Instrument catalogue</h2>
           <label>Search instruments <input value={search} onChange={event=>setSearch(event.target.value)} /></label>
           <label>Asset class <select value={category} onChange={event=>setCategory(event.target.value)}>
             <option value="">All asset classes</option>{Object.entries(categories).map(([key,label])=><option key={key} value={key}>{label}</option>)}
           </select></label>
+          <label><input type="checkbox" checked={watchlistOnly} onChange={event=>setWatchlistOnly(event.target.checked)} /> Watchlist only</label>
           {!visible.length && <p>No matching instruments.</p>}
           <div className="watch-list">{visible.map(item=><button className="action" key={item.id} aria-pressed={instrument?.id===item.id}
             onClick={()=>{setInstrumentId(item.id);setPinned(undefined);setClosing(undefined);}}>
@@ -245,10 +254,20 @@ export function LiveTerminal(){
         </section>
         <section className="panel space-y-3 p-4">
           <h2>{instrument?.symbol ?? "Market"} chart</h2>
+          {instrument && <div>
+            <p>{instrument.display_name ?? instrument.symbol}{instrument.underlying ? " · "+instrument.underlying : ""}</p>
+            <button className="action" aria-pressed={watchlist.includes(instrument.id)} onClick={()=>
+              setWatchlist(current=>current.includes(instrument.id) ? current.filter(id=>id!==instrument.id) : [...current,instrument.id])}>
+              {watchlist.includes(instrument.id) ? "Remove from watchlist" : "Add to watchlist"}
+            </button>
+            {instrument.trading_status==="specification_required" && <p>Catalogue reference only. Trading specifications await approval.</p>}
+            {instrument.trading_status==="market_closed" && <p>The approved trading session is closed.</p>}
+          </div>}
           <label>Timeframe <select value={frame} onChange={event=>setFrame(event.target.value)}>
             {["1m","5m","15m","1h"].map(item=><option key={item}>{item}</option>)}
           </select></label>
           <MarketChart bars={bars} />
+          {staging && bars.length>0 && <p>Chart source · Isolated staging quote fixtures</p>}
           {instrument?.reference && <p>Reference {instrument.reference.bid} / {instrument.reference.ask} · {instrument.reference.provider}</p>}
           {instrument?.indicative && <p>Indicative {instrument.indicative.bid} / {instrument.indicative.ask}</p>}
           {quote ? <p>Test executable {quote.bid} / {quote.ask} · Spread {quote.spread} · {quote.provider} · Valid until {new Date(quote.validUntil).toLocaleTimeString()}</p> :
@@ -257,6 +276,8 @@ export function LiveTerminal(){
         <section className="panel grid content-start gap-3 p-4">
           <h2>Order ticket</h2>
           {spec && <p>Contract {spec.contractSize ?? "Unavailable"} · Tick {spec.tick ?? "Unavailable"} · Volume {spec.minLots}–{spec.maxLots}, step {spec.lotStep}</p>}
+          {spec?.tickValue && <p>Tick value {spec.tickValue} {spec.profitCurrency}</p>}
+          {spec?.minimumStopDistance && <p>Minimum stop distance {spec.minimumStopDistance}</p>}
           {staging && <>
             <label>Side <select value={side} onChange={event=>setSide(event.target.value)}><option value="buy">Buy</option><option value="sell">Sell</option></select></label>
             <label>Volume (lots) <input value={lots} inputMode="decimal" onChange={event=>setLots(event.target.value)} /></label>

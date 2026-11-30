@@ -5,10 +5,22 @@ import { sumFxResiduals } from "./fx-residuals";
 /** Source-driven reconstruction. Run within a repeatable-read transaction for a stable cutoff. */
 export async function reconcileLiveAccount(client:PoolClient,account:string,executableMarks?:readonly string[],includeResiduals=false) {
   const {rows}=await client.query(`WITH source AS (
-    SELECT f.*,o.request,o.instrument_id,q.bid,q.ask,(s.terms->>'contractSize')::numeric AS contract_size,
+    SELECT f.*,o.request,o.instrument_id,q.bid,q.ask,vexel_live.contract_multiplier(s.terms) AS contract_size,
       s.terms AS spec,b.currency,(r.terms->>'marginPerLot')::numeric AS per_margin,c.precision,
       (o.request->>'lots')::numeric*CASE WHEN o.request->>'side'='buy' THEN 1 ELSE -1 END AS source_delta,
-      CASE WHEN o.request->>'side'='buy' THEN q.ask ELSE q.bid END AS source_price
+      CASE WHEN o.request->>'side'='buy' THEN q.ask ELSE q.bid END AS source_price,
+      (q.origin='test_fixture' AND q.instrument_id=o.instrument_id AND q.spread_version_id=s.id AND q.entitlement_id=f.entitlement_id
+        AND q.source_at<=q.received_at AND q.received_at<=f.executed_at AND f.executed_at<q.valid_until
+        AND q.valid_until<=q.source_at+(s.terms->'pricing'->>'maxAgeMs')::integer*interval '1 millisecond'
+        AND vexel_live.staged_quote_matches(s.terms,q.reference_bid,q.reference_ask,q.bid,q.ask)
+        AND vexel_live.instrument_session(s.terms,f.executed_at)
+        AND EXISTS(SELECT 1 FROM vexel_live.trading_versions t JOIN vexel_live.trading_version_activations a ON a.version_id=t.id
+          WHERE t.id=q.entitlement_id AND t.kind='test_entitlement' AND t.instrument_id=o.instrument_id
+            AND t.effective_window @> f.executed_at AND a.activated_at<=f.executed_at
+            AND NOT EXISTS (SELECT 1 FROM vexel_live.trading_version_retirements d
+              WHERE d.version_id=t.id AND d.retired_at<=f.executed_at)
+            AND t.terms->>'provider'=q.provider AND t.terms->>'feed'=q.feed AND t.terms->>'providerSymbol'=q.provider_symbol))
+        AS quote_verified
     FROM vexel_live.orders o JOIN vexel_live.fills f ON f.order_id=o.id JOIN vexel_live.quotes q ON q.id=o.quote_id
     JOIN vexel_live.trading_versions s ON s.id=f.specification_id
     JOIN vexel_live.trading_versions r ON r.id=f.risk_policy_id
@@ -134,6 +146,7 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     SELECT p.position_id,p.instrument_id,i.asset_class,p.open_price,p.quantity,q.id AS quote_id,p.spec,p.specification_id,p.currency,p.precision,
       p.contract_size,CASE WHEN p.quantity>0 THEN q.bid ELSE q.ask END AS mark_price,
       CASE WHEN t.id IS NOT NULL AND q.valid_until>clock_timestamp() AND q.spread_version_id=p.specification_id
+        AND vexel_live.instrument_session(p.spec,statement_timestamp())
         AND ($2::uuid[] IS NULL OR q.id=ANY($2))
         AND q.source_at<=q.received_at AND q.received_at<=clock_timestamp()
         AND q.provider=t.terms->>'provider' AND q.feed=t.terms->>'feed' AND q.provider_symbol=t.terms->>'providerSymbol'
@@ -159,7 +172,7 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
       (m.spec->>'baseCurrency',m.quantity*m.contract_size),
       (m.spec->>'quoteCurrency',-m.quantity*m.contract_size*m.mark_price)
     ) l(currency,units)
-    WHERE m.pnl IS NOT NULL AND m.spec->>'exposureModel'='base_quote_v1'
+    WHERE m.pnl IS NOT NULL AND m.spec->>'exposureModel'='base_quote_v1' AND m.spec->>'method'='linear'
       AND m.spec->>'baseCurrency' ~ '^[A-Z]{3}$' AND m.spec->>'quoteCurrency' ~ '^[A-Z]{3}$'
       AND m.spec->>'baseCurrency'<>m.spec->>'quoteCurrency'
   ), currency_exposure AS (
@@ -188,6 +201,7 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     UNION ALL SELECT 'financing_evidence_mismatch',id FROM financing WHERE expected IS NULL OR actual IS DISTINCT FROM expected
     UNION ALL SELECT 'functional_financing_posting_mismatch',id FROM functional_financing_differences
     UNION ALL SELECT 'functional_trade_posting_mismatch',event_id FROM functional_trade_differences
+    UNION ALL SELECT 'historical_quote_evidence_mismatch',id FROM expected WHERE quote_verified IS DISTINCT FROM true
     UNION ALL SELECT DISTINCT 'pending_margin_reservation_mismatch',id FROM reservation_differences
     UNION ALL SELECT 'fx_exposure_mismatch',id FROM exposure_differences
     UNION ALL SELECT 'fx_clearing_posting_mismatch',id FROM fx_journal_differences

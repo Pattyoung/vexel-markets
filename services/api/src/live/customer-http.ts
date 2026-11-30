@@ -80,6 +80,16 @@ export class LiveCustomerApi {
       }
       const actor=await this.auth.principal(access);
       if (!actor) { reply(response,401,{status:"authentication_required"});return true; }
+      if (path==="/v1/live/operations/catalogue" && request.method==="GET") {
+        if (!["operations","dealing","finance"].includes(actor.role)) {reply(response,403,{status:"forbidden"});return true;}
+        await this.auth.accessEvent(actor,"instrument_catalogue_inspected",correlation);
+        const {rows}=await this.pool.query(`SELECT i.*,coalesce(v.versions,'[]') AS "activeVersions"
+          FROM vexel_live.catalogue_instruments i LEFT JOIN LATERAL (
+            SELECT jsonb_agg(jsonb_build_object('id',s.id,'kind',s.kind,'effectiveWindow',s.effective_window,'terms',s.terms)
+              ORDER BY s.kind) AS versions FROM vexel_live.effective_trading_versions s WHERE s.instrument_id=i.id
+          ) v ON true ORDER BY i.symbol LIMIT 500`);
+        reply(response,200,{rows});return true;
+      }
       if (path==="/v1/live/operations/staging-automation" && request.method==="GET" && this.staging) {
         if (actor.role!=="operations" && actor.role!=="dealing") {reply(response,403,{status:"forbidden"});return true;}
         await this.auth.accessEvent(actor,"staging_automation_inspected",correlation);

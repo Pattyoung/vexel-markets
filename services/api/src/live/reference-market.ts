@@ -25,7 +25,8 @@ export class ReferenceMarket implements FeedSink {
       for (const mapping of mappings) {
         await client.query("SELECT id FROM vexel_live.reference_permissions WHERE id=$1 FOR UPDATE",[mapping.id]);
         if (!(await client.query("SELECT 1 FROM vexel_live.active_reference_permissions WHERE id=$1",[mapping.id])).rowCount) continue;
-        const {rows:[spec]}=await client.query(`SELECT id,terms FROM vexel_live.effective_trading_versions
+        const {rows:[spec]}=await client.query(`SELECT id,terms,NOT terms ? 'marketWindows'
+          OR vexel_live.instrument_session(terms,statement_timestamp()) AS session_open FROM vexel_live.effective_trading_versions
           WHERE instrument_id=$1 AND kind='specification' AND terms->>'provider'=$2 AND terms->>'feed'=$3`,
         [mapping.instrument_id,delivery.provider,delivery.dataset]);
         const {rows:[head]}=await client.query("SELECT * FROM vexel_live.reference_heads WHERE permission_id=$1",[mapping.id]);
@@ -34,7 +35,7 @@ export class ReferenceMarket implements FeedSink {
         if (source>delivery.receivedAt || delivery.receivedAt>now) continue;
         const key=createHash("sha256").update(JSON.stringify([mapping.id,
           delivery.tradeId ? ["trade",delivery.tradeId] : [delivery.epoch,delivery.sourceSequence,delivery.sourceAt]])).digest("hex");
-        const decision=!delivery.tradeId && p && typeof p.tick==="string" &&
+        const decision=!delivery.tradeId && spec?.session_open && p && typeof p.tick==="string" &&
           [p.spreadTicks,p.maxSpreadTicks,p.maxAgeMs,p.futureSkewMs,p.maxMoveBps,p.recoveryTicks].every(
             value=>Number.isSafeInteger(value) && Number(value)>=0) && p.spreadTicks>0 && p.maxSpreadTicks!>=p.spreadTicks &&
           p.maxAgeMs>0 && p.maxMoveBps>0 && p.recoveryTicks>=2
@@ -46,7 +47,7 @@ export class ReferenceMarket implements FeedSink {
         [mapping.id,key,delivery.epoch,delivery.sourceSequence ?? null,new Date(source),new Date(delivery.receivedAt),
           delivery.tradeId ?? null,delivery.tradeId ? null : delivery.bid,delivery.tradeId ? null : delivery.ask,JSON.stringify(delivery.raw ?? null)]);
         if (!event) continue;
-        const kind=delivery.tradeId ? "trade" : decision?.reason ?? "pricing_policy_unavailable";
+        const kind=delivery.tradeId ? "trade" : decision?.reason ?? (spec?.session_open===false ? "market_closed" : "pricing_policy_unavailable");
         const quote=decision?.quote;
         const expires=decision?.state.validUntil ? new Date(Math.min(decision.state.validUntil,mapping.ends_at.getTime())) : null;
         await client.query(`INSERT INTO vexel_live.provider_events(permission_id,observation_id,kind,policy_id,indicative_bid,indicative_ask,valid_until)
@@ -75,24 +76,27 @@ export class ReferenceMarket implements FeedSink {
   }
 
   async catalog() {
-    return (await this.pool.query(`SELECT i.id,i.symbol,i.asset_class,s.id AS specification_id,
+    return (await this.pool.query(`SELECT i.id,i.symbol,i.asset_class,i.category,i.display_name,i.underlying,s.id AS specification_id,
       s.terms->>'minLots' AS min_lots,s.terms->>'maxLots' AS max_lots,s.terms->>'lotStep' AS lot_step,
       CASE WHEN coalesce(control.action,'')<>'suspended' AND p.customer_display AND h.state->>'status'='available' AND h.valid_until>clock_timestamp()
         AND h.policy_id=s.id THEN 'reference_available' ELSE 'unavailable' END AS reference_status,
       CASE WHEN coalesce(control.action,'')<>'suspended' AND p.customer_display AND h.state->>'status'='available' AND h.valid_until>clock_timestamp()
         AND h.policy_id=s.id THEN jsonb_build_object('bid',o.bid::text,'ask',o.ask::text,'sourceAt',o.source_at,
-        'provider',p.provider,'symbol',p.symbol,'validUntil',least(h.valid_until,upper(p.effective_window))) END AS reference,
+        'provider',p.provider,'symbol',p.symbol,'origin','live_reference','validUntil',least(h.valid_until,upper(p.effective_window))) END AS reference,
       CASE WHEN coalesce(control.action,'')<>'suspended' AND p.derived_display AND h.indicative_bid IS NOT NULL AND h.state->>'status'='available' AND h.valid_until>clock_timestamp()
         AND h.policy_id=s.id THEN jsonb_build_object('bid',h.indicative_bid::text,'ask',h.indicative_ask::text,'policyId',h.policy_id) END AS indicative,
-      false AS executable,'unavailable' AS trading_status
-      FROM vexel_live.instruments i
+      false AS executable,CASE WHEN s.id IS NULL THEN 'specification_required'
+        WHEN s.terms ? 'marketWindows' AND NOT vexel_live.instrument_session(s.terms,statement_timestamp()) THEN 'market_closed'
+        ELSE 'unavailable' END AS trading_status
+      FROM vexel_live.catalogue_instruments i
       LEFT JOIN vexel_live.effective_trading_versions s ON s.instrument_id=i.id AND s.kind='specification'
       LEFT JOIN LATERAL(SELECT * FROM vexel_live.active_reference_permissions p
         WHERE p.instrument_id=i.id AND p.provider=s.terms->>'provider' AND p.feed=s.terms->>'feed'
         ORDER BY lower(p.effective_window) DESC,p.id LIMIT 1) p ON true
       LEFT JOIN vexel_live.reference_heads h ON h.permission_id=p.id
+        AND (NOT s.terms ? 'marketWindows' OR vexel_live.instrument_session(s.terms,statement_timestamp()))
       LEFT JOIN vexel_live.reference_control_heads control ON control.permission_id=p.id
-      LEFT JOIN vexel_live.provider_observations o ON o.id=h.observation_id ORDER BY i.symbol LIMIT 500`)).rows;
+      LEFT JOIN vexel_live.provider_observations o ON o.id=h.observation_id ORDER BY (s.id IS NULL),i.symbol LIMIT 500`)).rows;
   }
 
   async monitor() {

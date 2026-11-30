@@ -17,6 +17,8 @@ export const quotes=`SELECT DISTINCT ON(q.instrument_id) q.id,q.instrument_id,q.
     AND e.terms @> '{"model":"instant","exactPrice":true}'::jsonb
     AND q.sequence=(SELECT max(latest.sequence) FROM vexel_live.quotes latest WHERE latest.instrument_id=q.instrument_id)
     AND q.source_at<=q.received_at AND q.received_at<=clock_timestamp() AND q.valid_until>clock_timestamp()
+    AND vexel_live.instrument_session(s.terms,statement_timestamp())
+    AND vexel_live.instrument_session(t.terms,statement_timestamp())
   ORDER BY q.instrument_id,q.sequence DESC`;
 
 function session(row:{checked_at:Date;spec:Record<string,unknown>;entitlement:Record<string,unknown>}) {

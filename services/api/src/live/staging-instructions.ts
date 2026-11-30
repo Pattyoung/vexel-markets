@@ -148,7 +148,8 @@ export class StagingInstructions {
         }
         if (authority.risk.pendingMargin==="reserve_fixed_v1") {
           const risk=authority.risk;
-          if (![risk.marginPerLot,risk.maxAccountLots,risk.maxGrossLots].every(atoms)) return reject("margin_policy_unavailable");
+          if (![risk.maxAccountLots,risk.maxGrossLots].every(atoms)) return reject("margin_policy_unavailable");
+          await client.query("SELECT pg_advisory_xact_lock_shared(84261,13)");
           const report=await reconcileLiveAccount(client,account,marks.map(q=>q.quoteId));
           if (!report.reconciled || report.equity===null) return reject("portfolio_valuation_unavailable");
           const {rows:[capacity]}=await client.query(`WITH pending AS (
@@ -160,13 +161,21 @@ export class StagingInstructions {
           ), open AS (
             SELECT coalesce(sum(abs(remaining)) FILTER(WHERE account_id=$1),0) AS account_lots,
               coalesce(sum(abs(remaining)),0) AS gross_lots FROM vexel_live.positions WHERE instrument_id=$2
-          ) SELECT $4::numeric-$5::numeric-p.reserved>=round($6::numeric*$7::numeric,c.precision) AS funded,
+          ), sizing AS (
+            SELECT clock_timestamp()::text AS cutoff,a.currency,c.precision
+            FROM vexel_live.current_account_eligibility a JOIN vexel_live.account_books b USING(account_id)
+            JOIN vexel_live.charts c ON c.id=b.chart_id AND c.active_window @> clock_timestamp() WHERE a.account_id=$1
+          ) SELECT $4::numeric-$5::numeric-p.reserved>=(requirement->>'initial')::numeric AS funded,
+              requirement->>'initial' AS amount,s.cutoff,
               p.account_lots+o.account_lots+$6::numeric<=$8::numeric AND p.gross_lots+o.gross_lots+$6::numeric<=$9::numeric AS exposure
-          FROM pending p CROSS JOIN open o JOIN vexel_live.account_books b ON b.account_id=$1
-          JOIN vexel_live.charts c ON c.id=b.chart_id AND c.active_window @> clock_timestamp()`,
-          [account,instrument,existing?.id ?? null,report.equity,report.usedMargin,lots,risk.marginPerLot,risk.maxAccountLots,risk.maxGrossLots]);
+          FROM pending p CROSS JOIN open o CROSS JOIN sizing s
+          CROSS JOIN LATERAL vexel_live.margin_requirement($10,$7,$6::numeric,s.currency,s.precision,s.cutoff::timestamptz) requirement`,
+          [account,instrument,existing?.id ?? null,report.equity,report.usedMargin,lots,risk,
+            risk.maxAccountLots,risk.maxGrossLots,authority.specification_id]);
+          if (capacity?.amount==null) return reject("margin_evidence_unavailable");
           if (!capacity?.funded) return reject("insufficient_pending_margin");
           if (!capacity.exposure) return reject("pending_exposure_limit");
+          if (risk.margin!==undefined) {terms.reservedMargin=capacity.amount;terms.marginCutoff=capacity.cutoff;}
         }
       }
       const instruction=existing?.id ?? randomUUID();

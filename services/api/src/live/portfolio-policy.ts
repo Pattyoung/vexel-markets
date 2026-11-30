@@ -1,6 +1,6 @@
 type RiskTerms=Record<string,unknown>;
 const liquidationFields=["portfolioLiquidation","automation","unavailableValuation","marginCallPercent","stopOutPercent",
-  "stagingLiquidation","negativeEquity","liquidationPriority","liquidationLots"] as const;
+  "stagingLiquidation","negativeEquity","liquidationPriority","liquidationLots","maintenanceStopOut"] as const;
 
 export function sharedPortfolioLiquidation(terms:RiskTerms[]) {
   const first=terms[0];

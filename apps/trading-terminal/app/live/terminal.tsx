@@ -20,6 +20,7 @@ type Conversion={sourceAmount:string;sourceCurrency:string;amount:string;currenc
   legs:{base:string;quote:string;side:"bid"|"ask";rate:string;inverse:boolean}[]};
 type Valuation={actualBalance:string;equity:string|null;usedMargin:string;freeMargin:string|null;unrealizedPnl:string|null;marginLevel:string|null;
   pendingMargin?:string;availableMargin?:string|null;
+  maintenanceMargin?:string|null;
   currencyExposure?:{currency:string;net:string;gross:string;long:string;short:string}[]|null;
   positions:{positionId:string;pnl:string|null;status:string;originalPnl?:string;profitCurrency?:string;conversion?:Conversion}[];
   lastValid?:{recordedAt:string;equity:string};risk?:{status:string}|null;
@@ -79,6 +80,7 @@ export function LiveTerminal(){
   const [protection,setProtection]=useState<Position>();
   const [pinned,setPinned]=useState<TestQuote>();
   const [estimate,setEstimate]=useState<{status:string;margin?:string;commission?:string;currency?:string;financing?:FinancingEstimate;
+    maintenanceMargin?:string|null;
     portfolio?:{pendingMargin:string;projected:{equity:string;usedMargin:string;availableMargin:string}|null}}>();
   const [holdingDays,setHoldingDays]=useState("");
   const [closing,setClosing]=useState<Position>();
@@ -232,6 +234,7 @@ export function LiveTerminal(){
             {" · "}Used margin {valuation?.usedMargin ?? account.used_margin} · Free margin {valuation ? valuation.freeMargin ?? "Unavailable" : account.free_margin ?? "Unavailable"}</p>
           {valuation && <p>Pending margin {valuation.pendingMargin ?? "Unavailable"}
             {" · "}Available margin {valuation.availableMargin ?? "Unavailable"}</p>}
+          {valuation && <p>Maintenance margin {valuation.maintenanceMargin ?? "Unavailable"}</p>}
           <p>Floating P&L {valuation?.unrealizedPnl ?? "Unavailable"} · Margin level {valuation?.marginLevel ? valuation.marginLevel+"%" : "Unavailable"}</p>
           {valuation?.risk && valuation.risk.status!=="healthy" && <p>Risk status {valuation.risk.status.replaceAll("_"," ")}</p>}
           {valuation?.lastLiquidation && <p>Last test liquidation {valuation.lastLiquidation.outcome.status} · {valuation.lastLiquidation.outcome.lots} lots</p>}
@@ -300,6 +303,7 @@ export function LiveTerminal(){
             {pinned && <p>Requested test quote {pinned.bid} / {pinned.ask}</p>}
             {estimate?.status==="invalid_volume" && <p role="alert">Volume is outside the instrument limits or increment.</p>}
             {estimate?.status==="estimated" && <p>Estimated margin {estimate.margin} {estimate.currency} · Commission {estimate.commission}</p>}
+            {estimate?.maintenanceMargin!=null && <p>Estimated maintenance margin {estimate.maintenanceMargin} {estimate.currency}</p>}
             {estimate?.portfolio && (estimate.portfolio.projected ? <p>Projected equity {estimate.portfolio.projected.equity}
               {" · "}Used margin {estimate.portfolio.projected.usedMargin} · Available margin {estimate.portfolio.projected.availableMargin}</p>
               : <p>Projected portfolio valuation unavailable</p>)}

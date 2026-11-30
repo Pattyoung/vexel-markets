@@ -45,3 +45,5 @@ The staging commission receivable uses explicit test contract authority and cumu
 Staging reservations hold pinned fixed margin and instrument lots. Risk and Finance still need approved pending-fee reserves, tiered and maintenance margin, leverage precedence, concentration limits and account-liability currency treatment. Multi-instrument stop-out requires matching opted-in policies. Commercial activation remains a separate decision.
 
 Discovery listings carry no approved CFD terms. Product and Dealing must approve the underlying, contract, calendar and price mapping independently. Provider terms for connection, internal use, display, derived pricing and execution must be established separately. The optional OANDA adapter requires approved account-scoped access.
+
+Review tier scope, aggregate exposure methodology, leverage override precedence and correlation inputs before any wider activation. Verify separate commercial provider connection, history, and display permissions before enabling new sources.

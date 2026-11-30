@@ -10,7 +10,7 @@ import type { stagingTerminal as StagingTerminal } from "../src/live/staging-htt
 export {WebSocket};
 export async function browserStaging(connectionString:string,origin:string,source?:typeof StagingTerminal, portfolio=false,
   fx?:{currency:string;primaryProfit:string;secondaryProfit:string;financingCutoff?:Date;functionalPosting?:boolean;exposures?:boolean;maxAgeMs?:number},
-  riskOptions?:{reserve?:boolean;portfolioLiquidation?:boolean;currencyExposure?:boolean;tickContract?:boolean;closedPrimary?:boolean}){
+  riskOptions?:{reserve?:boolean;portfolioLiquidation?:boolean;currencyExposure?:boolean;tickContract?:boolean;closedPrimary?:boolean;tiered?:boolean}){
   const load=createRequire(__filename);
   load("reflect-metadata");
   const stagingTerminal=source ?? (load("../dist/live/staging-http") as {stagingTerminal:typeof StagingTerminal}).stagingTerminal;
@@ -48,6 +48,8 @@ export async function browserStaging(connectionString:string,origin:string,sourc
         vexel_live.financing_batches,vexel_live.financing_accruals,vexel_live.financing_postings,
         vexel_live.financing_failures,vexel_live.functional_financing_journals,
         vexel_live.fx_exposures,vexel_live.fx_settlement_requests,vexel_live.fx_settlements,vexel_live.fx_settlement_dispositions TO ${role};
+      GRANT INSERT ON vexel_live.trading_versions,vexel_live.trading_version_reviews,vexel_live.trading_version_activations,
+        vexel_live.trading_version_retirements,vexel_live.staging_policy_finance_reviews,vexel_live.staging_policy_declines TO ${role};
       GRANT UPDATE ON vexel_live.credentials,vexel_live.sessions,vexel_live.identity_challenges,vexel_live.identity_throttle,
         vexel_live.accounts,vexel_live.instruments,vexel_live.requote_offers,vexel_live.staging_instructions TO ${role};
       GRANT USAGE ON ALL SEQUENCES IN SCHEMA vexel_live TO ${role}`);
@@ -55,9 +57,12 @@ export async function browserStaging(connectionString:string,origin:string,sourc
     let token="";
     const financeSubject=randomUUID(),financeToken="test.finance."+randomUUID();
     const operationsSubject=randomUUID(),operationsToken="test.operations."+randomUUID();
-    const auth=new CustomerAuth(runtime,async(_email,_purpose,code)=>{token=code;},async credential=>
-      credential===financeToken || credential===operationsToken
-        ? {issuer:"staging-test-staff",subject:credential===financeToken ? financeSubject : operationsSubject,staffOnly:true} : undefined);
+    const [authorToken,reviewerToken,activatorToken]=["author","reviewer","activator"].map(role=>"test."+role+"."+randomUUID());
+    const staff=new Map([[financeToken,financeSubject],[operationsToken,operationsSubject]]);
+    const auth=new CustomerAuth(runtime,async(_email,_purpose,code)=>{token=code;},async credential=>{
+      const subject=staff.get(credential);
+      return subject ? {issuer:"staging-test-staff",subject,staffOnly:true} : undefined;
+    });
     await owner.query("INSERT INTO vexel_live.identities(id,issuer,subject,role) VALUES($1,'staging-test-staff',$1::uuid::text,'finance')",
       [financeSubject]);
     await owner.query("INSERT INTO vexel_live.identities(id,issuer,subject,role) VALUES($1,'staging-test-staff',$1::uuid::text,'operations')",
@@ -66,8 +71,9 @@ export async function browserStaging(connectionString:string,origin:string,sourc
     app.server.listen(0,"127.0.0.1");await once(app.server,"listening");
     const port=(app.server.address() as {port:number}).port;
     const [compliance,author,reviewer,activator,account,instrument,chart,alternate]=Array.from({length:8},randomUUID);
+    staff.set(authorToken,author);staff.set(reviewerToken,reviewer);staff.set(activatorToken,activator);
     for (const [index,actor] of [compliance,author,reviewer,activator].entries()) {
-      await owner.query("INSERT INTO vexel_live.identities(id,issuer,subject,role) VALUES($1,'fixture',$2,$3)",
+      await owner.query("INSERT INTO vexel_live.identities(id,issuer,subject,role) VALUES($1,'staging-test-staff',$2,$3)",
         [actor,actor,["compliance_reviewer","policy_author","policy_reviewer","policy_activator"][index]]);
     }
     const currency=fx?.currency ?? "USD";
@@ -106,6 +112,8 @@ export async function browserStaging(connectionString:string,origin:string,sourc
         automation:"liquidation_v1",unavailableValuation:"hold",marginCallPercent:"1000",stopOutPercent:"800",
         stagingLiquidation:portfolio && !riskOptions?.portfolioLiquidation ? "disabled" : "enabled",
         ...(riskOptions?.reserve ? {pendingMargin:"reserve_fixed_v1"} : {}),
+        ...(riskOptions?.tiered ? {marginCallPercent:"60",stopOutPercent:"30",margin:{mode:"tiered_lots_v1",scope:"position",currency:"EUR",
+          bands:[{upTo:"1",initial:"100",maintenance:"60"},{upTo:null,initial:"160",maintenance:"90"}]}} : {}),
         ...(riskOptions?.portfolioLiquidation ? {portfolioLiquidation:"fixture-shared",marginCallPercent:"250",stopOutPercent:"200"} : {}),
         ...(portfolio ? {portfolio:fx ? "fx_v1" : "same_currency_v1",lotLimitScope:"instrument"} : {}),negativeEquity:"hold",liquidationPriority:"highest_margin",liquidationLots:"full"});
       let sequence=0;
@@ -142,7 +150,7 @@ export async function browserStaging(connectionString:string,origin:string,sourc
     if (fx?.functionalPosting) await owner.query(`INSERT INTO vexel_live.functional_accounting_periods
       (entity,effective_window,authorized_by,reason) VALUES('staging-fixture',tstzrange(now()-interval '1 minute',
         now()+interval '1 hour','[)'),$1,'fixture accounting period')`,[reviewer]);
-    return {port,account,alternate,instrument,secondary,owner,close,financeToken,operationsToken,challenge:()=>token,
+    return {port,account,alternate,instrument,secondary,owner,close,financeToken,operationsToken,authorToken,reviewerToken,activatorToken,challenge:()=>token,
       async fund(email:string){
         const {rows:[customer]}=await owner.query("SELECT identity_id FROM vexel_live.credentials WHERE email=$1 AND verified",[email]);
         await owner.query("INSERT INTO vexel_live.accounts(id,customer_id,legal_entity,currency) VALUES($1,$3,'staging-fixture',$4),($2,$3,'staging-fixture',$4)",

@@ -16,3 +16,5 @@ The writer and reconciliation support linear and tick-value P&L. The configured 
 - Alpha Vantage documents premium real-time US bid/ask and intraday FX access and directs commercial users to sales. No licensed source for broker execution was verified. [API documentation](https://www.alphavantage.co/documentation/) [Terms](https://www.alphavantage.co/terms_of_service/)
 
 The reference worker supports provider factories independent of the broker pricing engine. It opens streams only for effective approved symbol mappings. Upstream connection, internal usage, display, indicative pricing, and commercial execution permissions are separate. OANDA is disabled by default. Configure its credentials in the reference worker only after approved terms have been recorded.
+
+Staging Operations and Dealing can inspect effective reference permissions and connection status in the policy workspace. Provider mappings, connecting, history retention, and permission authoring still follow existing independently approved deployment controls. This milestone grants no additional source rights.

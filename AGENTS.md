@@ -31,6 +31,7 @@ Read the architecture, [production brokerage roadmap](docs/PRODUCTION_BROKERAGE_
 - Post immutable double-entry journals that balance per book and currency. Correct posted entries with linked reversals and new postings. Separate customer and broker books, chart-of-account scopes and permissions. Link related entries by business event and reconcile balances to trades, positions, dealing records and approved cash movements.
 - Maintain a complete append-only execution and administrative audit trail. Record actor or service identity, time, correlation IDs, decisions and reasons, relevant quote and policy references, and before/after values or version references for privileged changes. Restrict audit access and exclude secrets from records.
 - Keep risk and closeout within the internal book. Margin-call 100% and stop-out 50% are proposals for review. Use configurable and jurisdiction-scoped rules only after approval. Never enable inferred restrictions or liquidation behavior.
+- Keep margin scope explicit. Staging position bands preserve opening policy and FX evidence through partial closes. Account-wide tiers, leverage overrides and concentration limits require independently approved methodologies. Keep policy authorship, technical review, Finance approval and activation separate.
 - Crypto is the intended first funding rail. Require approved assets/networks, validated provider evidence, custody and reconciliation. Never credit a screenshot or unverified hash. Keep crypto operations separate from CFD trading ledgers.
 
 ## Security and delivery

@@ -6,7 +6,7 @@ import { sumFxResiduals } from "./fx-residuals";
 export async function reconcileLiveAccount(client:PoolClient,account:string,executableMarks?:readonly string[],includeResiduals=false) {
   const {rows}=await client.query(`WITH source AS (
     SELECT f.*,o.request,o.instrument_id,q.bid,q.ask,vexel_live.contract_multiplier(s.terms) AS contract_size,
-      s.terms AS spec,b.currency,(r.terms->>'marginPerLot')::numeric AS per_margin,c.precision,
+      s.terms AS spec,b.currency,r.terms AS risk,c.precision,q.received_at AS quote_received_at,
       (o.request->>'lots')::numeric*CASE WHEN o.request->>'side'='buy' THEN 1 ELSE -1 END AS source_delta,
       CASE WHEN o.request->>'side'='buy' THEN q.ask ELSE q.bid END AS source_price,
       (q.origin='test_fixture' AND q.instrument_id=o.instrument_id AND q.spread_version_id=s.id AND q.entitlement_id=f.entitlement_id
@@ -28,13 +28,15 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     WHERE o.account_id=$1
   ), reconstructed AS (
     SELECT *,sum(source_delta) OVER history AS quantity,first_value(source_price) OVER history AS open_price,
-      first_value(source_delta) OVER history AS open_delta,row_number() OVER history AS expected_version
+      first_value(source_delta) OVER history AS open_delta,row_number() OVER history AS expected_version,
+      first_value(margin_at) OVER history AS opening_margin_at,first_value(risk) OVER history AS opening_risk
     FROM source WINDOW history AS (PARTITION BY position_id ORDER BY version ROWS UNBOUNDED PRECEDING)
   ), original AS (
     SELECT *,CASE WHEN expected_version=1 THEN 0 ELSE
       (source_price-open_price)*abs(source_delta)*sign(open_delta)*contract_size END AS original_pnl,
       vexel_live.original_commission(spec,abs(source_delta),source_price) AS original_fee,
-      round(abs(quantity)*per_margin,precision) AS expected_margin
+      vexel_live.margin_requirement(specification_id,CASE WHEN opening_margin_at IS NOT NULL THEN opening_risk ELSE risk END,
+        abs(quantity),currency,precision,coalesce(opening_margin_at,executed_at)) AS expected_margin_evidence
     FROM reconstructed
   ), converted AS (
     SELECT *,vexel_live.convert_fx(specification_id,original_pnl,spec->>'profitCurrency',currency,precision,fx_at) AS expected_pnl_fx,
@@ -46,24 +48,27 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     FROM original
   ), expected AS (
     SELECT *,CASE WHEN spec ? 'fx' THEN (expected_pnl_fx->>'amount')::numeric ELSE round(original_pnl,precision) END AS expected_pnl,
-      CASE WHEN spec ? 'fx' THEN abs((expected_fee_fx->>'amount')::numeric) ELSE round(original_fee,precision) END AS expected_fee
+      CASE WHEN spec ? 'fx' THEN abs((expected_fee_fx->>'amount')::numeric) ELSE round(original_fee,precision) END AS expected_fee,
+      (expected_margin_evidence->>'initial')::numeric AS expected_margin
     FROM converted
   ), financing AS (
     SELECT a.id,a.evidence AS actual,vexel_live.financing_evidence(a.batch_id,a.position_id) AS expected
     FROM vexel_live.financing_accruals a JOIN vexel_live.financing_postings p ON p.accrual_id=a.id WHERE a.account_id=$1
   ), reservation_evidence AS (
     SELECT i.id,i.instrument_id,origin.evidence->'policies'->>'risk_policy_id' AS policy_id,
-      latest.evidence->'terms'->>'lots' AS lots
+      origin.evidence->'policies'->>'specification_id' AS spec_id,latest.recorded_at,
+      latest.evidence->'terms' AS terms,latest.evidence->'terms'->>'lots' AS lots
     FROM vexel_live.staging_instructions i
     JOIN LATERAL (SELECT h.evidence FROM vexel_live.staging_instruction_history h
       WHERE h.instruction_id=i.id AND h.decision='placed' ORDER BY h.recorded_at,h.id LIMIT 1) origin ON true
-    JOIN LATERAL (SELECT h.decision,h.evidence FROM vexel_live.staging_instruction_history h
+    JOIN LATERAL (SELECT h.decision,h.evidence,h.recorded_at FROM vexel_live.staging_instruction_history h
       WHERE h.instruction_id=i.id ORDER BY h.recorded_at DESC,h.id DESC LIMIT 1) latest ON true
     WHERE i.account_id=$1 AND origin.evidence->>'kind'<>'protection'
       AND (latest.decision IN ('placed','amended') OR latest.evidence->>'state' IN ('working','armed'))
   ), expected_reservations AS (
     SELECT e.id,e.instrument_id,r.id AS policy_id,e.lots::numeric,
-      round(e.lots::numeric*(r.terms->>'marginPerLot')::numeric,c.precision) AS amount
+      (vexel_live.margin_requirement(e.spec_id::uuid,r.terms,e.lots::numeric,b.currency,c.precision,
+        coalesce((e.terms->>'marginCutoff')::timestamptz,e.recorded_at))->>'initial')::numeric AS amount
     FROM reservation_evidence e JOIN vexel_live.trading_versions r ON r.id::text=e.policy_id AND r.kind='risk'
     JOIN vexel_live.account_books b ON b.account_id=$1 JOIN vexel_live.charts c ON c.id=b.chart_id
     WHERE r.terms->>'pendingMargin'='reserve_fixed_v1'
@@ -202,6 +207,12 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     UNION ALL SELECT 'functional_financing_posting_mismatch',id FROM functional_financing_differences
     UNION ALL SELECT 'functional_trade_posting_mismatch',event_id FROM functional_trade_differences
     UNION ALL SELECT 'historical_quote_evidence_mismatch',id FROM expected WHERE quote_verified IS DISTINCT FROM true
+    UNION ALL SELECT 'margin_evidence_mismatch',id FROM expected WHERE
+      (expected_margin_evidence->>'mode'='tiered_lots_v1' AND
+        (margin_evidence IS DISTINCT FROM expected_margin_evidence OR margin_at IS DISTINCT FROM opening_margin_at
+          OR (expected_version=1 AND (margin_at>executed_at OR margin_at<quote_received_at OR
+            (fx_at IS NOT NULL AND margin_at<>fx_at)))))
+      OR (expected_margin_evidence->>'mode'='fixed' AND margin_evidence IS NOT NULL)
     UNION ALL SELECT DISTINCT 'pending_margin_reservation_mismatch',id FROM reservation_differences
     UNION ALL SELECT 'fx_exposure_mismatch',id FROM exposure_differences
     UNION ALL SELECT 'fx_clearing_posting_mismatch',id FROM fx_journal_differences
@@ -235,6 +246,9 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
         AND (SELECT sum(h.delta) FROM vexel_live.fills h WHERE h.position_id=f.position_id AND h.executed_at<b.cutoff)<>0
     ),'[]') AS "financingPending",
     trim_scale(coalesce((SELECT sum(expected_margin) FROM current_positions),0))::text AS "usedMargin",
+    CASE WHEN NOT EXISTS(SELECT 1 FROM current_positions WHERE quantity<>0 AND expected_margin_evidence->>'maintenance' IS NULL)
+      THEN trim_scale(coalesce((SELECT sum((expected_margin_evidence->>'maintenance')::numeric) FROM current_positions WHERE quantity<>0),0))::text
+    END AS "maintenanceMargin",
     trim_scale(coalesce((SELECT sum(amount) FROM vexel_live.pending_margin_reservations WHERE account_id=$1),0))::text AS "pendingMargin",
     CASE WHEN NOT EXISTS(SELECT 1 FROM open_marks WHERE pnl IS NULL)
       THEN trim_scale(coalesce((SELECT sum(pnl) FROM open_marks),0))::text END AS "unrealizedPnl",

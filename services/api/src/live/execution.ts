@@ -11,7 +11,7 @@ export type LiveOrder = ExecutionRequest & { requestKey:string; acceptedOfferId?
 type Actor = { customerId:string; correlationId:string };
 type Authenticate = (credential:string)=>Promise<Actor|undefined>;
 type Filled = { status:"filled"; orderId:string; executionId:string; positionId:string; price:string };
-type FillFx = { fxAt?:string; fxEvidence?:Record<string,unknown> };
+type FillEvidence = { fxAt?:string; fxEvidence?:Record<string,unknown>; marginAt?:string; marginEvidence?:object };
 
 const storage:ExecutionPersistence<Filled>={
   async position(client,request){
@@ -22,12 +22,12 @@ const storage:ExecutionPersistence<Filled>={
   },
   async commit(client,fill:PreparedFill,executionId,orderId,actor,correlation){
     const {plan,positionId,version,delta,remaining,request}=fill;
-    const {fxAt,fxEvidence}=plan as typeof plan & FillFx;
+    const {fxAt,fxEvidence,marginAt,marginEvidence}=plan as typeof plan & FillEvidence;
     await client.query(`INSERT INTO vexel_live.fills(id,order_id,position_id,version,specification_id,entitlement_id,
-      execution_policy_id,risk_policy_id,price,delta,remaining,margin,pnl,commission,fx_at,fx_evidence)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,[executionId,orderId,positionId,version,
+      execution_policy_id,risk_policy_id,price,delta,remaining,margin,pnl,commission,fx_at,fx_evidence,margin_at,margin_evidence)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,[executionId,orderId,positionId,version,
       plan.contractVersion,plan.entitlementVersion,plan.policyVersion,plan.riskVersion,request.price,delta,remaining,
-      plan.remainingMargin,plan.realizedPnl,plan.commissionAmount,fxAt ?? null,fxEvidence ?? null]);
+      plan.remainingMargin,plan.realizedPnl,plan.commissionAmount,fxAt ?? null,fxEvidence ?? null,marginAt ?? null,marginEvidence ?? null]);
     await client.query("INSERT INTO vexel_live.allocations VALUES($1,$2,-$2::numeric)",[executionId,delta]);
     await client.query(`INSERT INTO vexel_live.journals(account_id,chart_id,entity,currency,event_id,kind,book,debit,credit,amount)
       SELECT b.account_id,b.chart_id,b.entity,b.currency,$2,j.kind,j.book,j.debit,j.credit,j.amount
@@ -213,7 +213,8 @@ export class LiveExecution {
           (!Array.isArray(spec.orderTypes) || !spec.orderTypes.includes("market")))
         || (!governedFx && (spec.profitCurrency!==account.currency || spec.commission!==undefined))
         || (governedFx && (![spec.profitCurrency,feeCurrency].every(value=>typeof value==="string" && /^[A-Z]{3}$/.test(value))))
-        || ![spec.contractSize,spec.minLots,spec.maxLots,spec.lotStep,risk.marginPerLot,risk.maxAccountLots,risk.maxGrossLots].every(atoms)
+        || ![spec.contractSize,spec.minLots,spec.maxLots,spec.lotStep,risk.maxAccountLots,risk.maxGrossLots].every(atoms)
+        || (risk.margin===undefined && !atoms(risk.marginPerLot))
         || (!spec.commission && spec.commissionPerLot!=="0" && !atoms(spec.commissionPerLot))) return;
       if (spec.financing!=="none") {
         const {rows:[schedule]}=await db.query(`SELECT vexel_live.valid_financing($1::jsonb->'financing')
@@ -243,7 +244,8 @@ export class LiveExecution {
       if (!report.reconciled || report.unrealizedPnl===null) return "risk_rejected";
       if (governedFx && risk.portfolio!=="fx_v1") return "risk_rejected";
       const {rows:[amounts]}=await db.query(`WITH checked AS MATERIALIZED (SELECT clock_timestamp() AS cutoff), existing AS (
-        SELECT p.*,q.price AS open_price FROM vexel_live.positions p JOIN vexel_live.fills q
+        SELECT p.*,q.price AS open_price,q.margin_at AS opening_margin_at,q.risk_policy_id AS opening_risk_id
+        FROM vexel_live.positions p JOIN vexel_live.fills q
           ON q.position_id=p.position_id AND q.version=1 WHERE p.remaining<>0
       ), totals AS (
         SELECT coalesce(sum(margin) FILTER(WHERE account_id=$1),0) AS used,
@@ -256,7 +258,13 @@ export class LiveExecution {
           coalesce(sum(lots) FILTER(WHERE instrument_id=$2),0) AS gross_lots
         FROM vexel_live.pending_margin_reservations WHERE instruction_id IS DISTINCT FROM $21::uuid
           AND (account_id=$1 OR instrument_id=$2)
-      ), selected AS (SELECT * FROM existing WHERE position_id=$3), original AS (
+      ), selected AS (SELECT * FROM existing WHERE position_id=$3), sizing AS (
+        SELECT coalesce(s.opening_margin_at,checked.cutoff) AS margin_at,vexel_live.margin_requirement(
+          $16,CASE WHEN s.opening_margin_at IS NOT NULL THEN opening.terms ELSE $6 END,
+          CASE WHEN s.position_id IS NULL THEN $4::numeric ELSE abs(s.remaining)-$4::numeric END,$20,$7,
+          coalesce(s.opening_margin_at,checked.cutoff)) AS margin
+        FROM checked LEFT JOIN selected s ON true LEFT JOIN vexel_live.trading_versions opening ON opening.id=s.opening_risk_id
+      ), original AS (
         SELECT coalesce(($8::numeric-s.open_price)*sign(s.remaining)*$4::numeric*$5::numeric,0) AS pnl,
           vexel_live.original_commission($9,$4::numeric,$8::numeric) AS fee,
           -($12::numeric-$11::numeric)*$4::numeric*$5::numeric AS spread,cutoff
@@ -274,8 +282,7 @@ export class LiveExecution {
           CASE WHEN $19 THEN (spread_fx->>'amount')::numeric ELSE spread END AS spread,
           cutoff,pnl_fx,fee_fx,functional_pnl,functional_fee FROM converted
       )
-      SELECT trim_scale(CASE WHEN s.position_id IS NULL THEN round($4::numeric*$6::numeric,$7)
-        ELSE round(abs(s.remaining + CASE WHEN s.remaining>0 THEN -$4::numeric ELSE $4::numeric END)*$6::numeric,$7) END)::text AS margin,
+      SELECT z.margin->>'initial' AS margin,z.margin AS "marginEvidence",z.margin_at::text AS "marginAt",
         trim_scale(x.pnl)::text AS pnl,trim_scale(x.fee)::text AS fee,
         x.cutoff::text AS "fxAt",(jsonb_build_object('pnl',x.pnl_fx,'commission',x.fee_fx)||
           CASE WHEN ($9::jsonb->'fx') ? 'functionalCurrency' THEN
@@ -284,19 +291,21 @@ export class LiveExecution {
           AND (NOT coalesce(($9::jsonb->'fx') ? 'functionalCurrency',false)
             OR (x.functional_pnl IS NOT NULL AND x.functional_fee IS NOT NULL))) AS fx_available,
         (x.pnl IS NOT NULL AND x.fee <= $10::numeric+$13::numeric+
-          CASE WHEN s.position_id IS NULL THEN -t.used-p.reserved-round($4::numeric*$6::numeric,$7)
+          CASE WHEN s.position_id IS NULL THEN -t.used-p.reserved-(z.margin->>'initial')::numeric
             +x.spread ELSE 0 END
         ) AS funded, (t.account_lots+p.account_lots+$4::numeric<=$14::numeric
           AND t.gross_lots+p.gross_lots+$4::numeric<=$15::numeric) AS exposure_available,
         p.reserved>0 AS reservations
-      FROM totals t CROSS JOIN pending p CROSS JOIN settled x LEFT JOIN selected s ON true`,[req.account,req.instrument,req.positionId ?? null,req.lots,contract.multiplier,
-        risk.marginPerLot,account.precision,req.price,spec,account.balance,quote.bid,quote.ask,report.unrealizedPnl,
+      FROM totals t CROSS JOIN pending p CROSS JOIN settled x CROSS JOIN sizing z LEFT JOIN selected s ON true`,[req.account,req.instrument,req.positionId ?? null,req.lots,contract.multiplier,
+        risk,account.precision,req.price,spec,account.balance,quote.bid,quote.ask,report.unrealizedPnl,
         risk.maxAccountLots,risk.maxGrossLots,authority.spec_id,spec.profitCurrency,feeCurrency,governedFx,account.currency,instructionId ?? null]);
       if (governedFx && !amounts.fx_available) return "fx_conversion_unavailable";
+      if (amounts.margin===null) return "margin_evidence_unavailable";
       if (!position && amounts.reservations && !amounts.funded) return "pending_margin_reserved";
       if (!amounts.funded || (!position && !amounts.exposure_available)) return "risk_rejected";
       return {contractVersion:authority.spec_id,policyVersion:authority.policy_id,entitlementVersion:authority.entitlement_id,
         riskVersion:authority.risk_id,remainingMargin:amounts.margin,realizedPnl:amounts.pnl,commissionAmount:amounts.fee,
+        ...(amounts.marginEvidence.mode==="tiered_lots_v1" ? {marginAt:amounts.marginAt,marginEvidence:amounts.marginEvidence} : {}),
         ...(governedFx ? {fxAt:amounts.fxAt,fxEvidence:amounts.fxEvidence} : {})};
     }});
     const prepared=await writer.prepare(client,order,executablePrice,storage);

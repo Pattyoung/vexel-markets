@@ -42,3 +42,7 @@ The calculation layer consumes a consistent, reconciled portfolio plus approved-
 - Stale, unavailable and unvalidated gap inputs block pre-trade assessment and withhold mark-dependent results. Historical realized facts can remain available. Missing policy or scope values block assessment.
 
 To activate controls, approve B06–B09, bind policy and current facts under scoped database locks, and commit the decision, alerts and approved restriction action with the relevant order transaction. Approve warning delivery, deduplication, liquidation and recovery separately. The current backend continues rejecting orders pending execution approvals.
+
+## Isolated staging margin bands
+
+Migration 021 enables explicit tiered_lots_v1 policies with scope position. The bands charge a marginal initial and maintenance amount per lot in the specified margin currency. Configure ascending boundaries and finish with an unbounded band. The existing fixed policy remains supported. Governed FX converts margin as a funding requirement at the approved debit-side rate. The writer preserves opening versions, cutoff, and FX evidence. Partial closes recompute the remaining position using that pinned opening policy. Pending orders reserve the approved amount and use fresh evidence again at activation. Maintenance breaches can trigger a close only under a separately approved maintenanceStopOut setting. Account-wide exposure tiers, leverage override precedence, and concentration limits are unresolved.

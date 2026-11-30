@@ -103,3 +103,7 @@ Reconciliation reconstructs active reservations from immutable instruction histo
 Multi-instrument stop-out requires a shared `portfolioLiquidation` identifier and matching liquidation settings across every applicable risk version. Instrument locks follow the account lock in UUID order. Each iteration closes one selected position or approved quantity through the existing writer. A committed close wakes reevaluation. Incompatible policies and unavailable governed marks block liquidation.
 
 Migration 020 adds the discovery catalogue, governed quote checking and tick-value staging contracts. Reapply the live customer grants after migration. See [Multi-asset catalogue and market data](MULTI_ASSET_CATALOGUE.md) for adapter configuration, session windows and entitlement boundaries.
+
+## Staging maker-checker workspace
+
+Migration 022 extends the existing policy tables with Finance approvals and immutable reject/return decisions. Run the live migration process, then reapply infra/grant-staging-terminal.sql. Deploy the admin dashboard with VEXEL_STAFF_STAGING_API_URL directed at the isolated staging staff gateway. Open /staging-policy and authenticate with the short-lived access token from the verified staff IdP. Separate identities hold policy_author, policy_reviewer, finance and policy_activator roles. Returned proposals require a new version. Retire a version instead of editing its historical terms. Specification activation requires an effective matching test price entitlement. A listing, quote, or token cannot grant commercial authority.

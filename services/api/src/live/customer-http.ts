@@ -3,6 +3,7 @@ import type { IncomingMessage,Server,ServerResponse } from "node:http";
 import type { Pool } from "pg";
 import { WebSocket,WebSocketServer } from "ws";
 import { CustomerAuth } from "./customer-auth";
+import { policyReaders,staffPolicyRoles,StagingPolicy } from "./staging-policy";
 import { ReferenceMarket } from "./reference-market";
 import type { StagingOrders } from "./staging-orders";
 
@@ -80,6 +81,22 @@ export class LiveCustomerApi {
       }
       const actor=await this.auth.principal(access);
       if (!actor) { reply(response,401,{status:"authentication_required"});return true; }
+      if (this.staging && path==="/v1/live/operations/staging-policy" && request.method==="GET") {
+        if (!policyReaders.has(actor.role)) {reply(response,403,{status:"forbidden"});return true;}
+        await this.auth.accessEvent(actor,"staging_policy_inspected",correlation);
+        const [rows,instruments,feeds]=await Promise.all([new StagingPolicy(this.pool).list(),
+          this.pool.query("SELECT id,symbol,display_name FROM vexel_live.catalogue_instruments ORDER BY symbol LIMIT 500"),
+          ["operations","dealing"].includes(actor.role) ? this.market.monitor() : Promise.resolve([])]);
+        reply(response,200,{role:actor.role,rows,instruments:instruments.rows,feeds});return true;
+      }
+      const [,policyAction]=path.match(/^\/v1\/live\/operations\/staging-policy\/(propose|review|reject|return|finance|activate|retire)$/) ?? [];
+      if (this.staging && policyAction && request.method==="POST") {
+        if (actor.role!==staffPolicyRoles[policyAction]) {reply(response,403,{status:"forbidden"});return true;}
+        let body:Body;
+        try {body=await read(request);} catch {reply(response,400,{status:"invalid_body"});return true;}
+        const result=await new StagingPolicy(this.pool).execute(policyAction,actor.id,correlation,body);
+        reply(response,result.status==="recorded" ? 200 : result.status==="conflict" ? 409 : 400,result);return true;
+      }
       if (path==="/v1/live/operations/catalogue" && request.method==="GET") {
         if (!["operations","dealing","finance"].includes(actor.role)) {reply(response,403,{status:"forbidden"});return true;}
         await this.auth.accessEvent(actor,"instrument_catalogue_inspected",correlation);

@@ -171,11 +171,13 @@ export class StagingOrders {
         const report=await reconcileLiveAccount(client,account,quoteIds);
         const {rows:[level]}=positions.length ? await client.query(`SELECT CASE WHEN $1::numeric IS NULL THEN 'valuation_unavailable'
           WHEN $2::numeric<=0 THEN 'healthy' WHEN 100*$1::numeric<=$2::numeric*$3::numeric THEN 'stop_out_eligible'
+          WHEN $1::numeric<$5::numeric THEN 'maintenance_breach'
           WHEN 100*$1::numeric<=$2::numeric*$4::numeric THEN 'margin_call' ELSE 'healthy' END AS status`,
-        [report.equity,report.usedMargin,policy.terms.stopOutPercent,policy.terms.marginCallPercent]) : {rows:[{status:"healthy"}]};
+        [report.equity,report.usedMargin,policy.terms.stopOutPercent,policy.terms.marginCallPercent,report.maintenanceMargin]) : {rows:[{status:"healthy"}]};
         let liquidation:object|undefined;
         const terms=policy.terms;
-        if (level.status==="stop_out_eligible" && report.reconciled && terms?.stagingLiquidation==="enabled" &&
+        if ((level.status==="stop_out_eligible" || (level.status==="maintenance_breach" && terms?.maintenanceStopOut===true))
+          && report.reconciled && terms?.stagingLiquidation==="enabled" &&
           terms.negativeEquity==="hold" && (terms.liquidationPriority==="highest_margin" || terms.liquidationPriority==="oldest_first")) {
           const {rows:[position]}=await client.query(`SELECT p.position_id,p.version,p.instrument_id,p.remaining::text AS remaining,f.executed_at
             FROM vexel_live.positions p JOIN vexel_live.fills f ON f.position_id=p.position_id AND f.version=1
@@ -226,17 +228,18 @@ export class StagingOrders {
       JOIN vexel_live.charts c ON c.id=b.chart_id AND c.active_window @> clock_timestamp()
       WHERE q.instrument_id=$2`,[account,instrument]);
     if (!row || !verifiedQuote(row) || !row.multiplier ||
-      (!row.spec.fx && row.spec.profitCurrency!==row.currency) || !atoms(row.risk.marginPerLot)) return {status:"unavailable"};
+      (!row.spec.fx && row.spec.profitCurrency!==row.currency)) return {status:"unavailable"};
     const [min,max,step]=[row.spec.minLots,row.spec.maxLots,row.spec.lotStep].map(atoms);
     if (!min || !max || !step || quantity<min || quantity>max || quantity%step) return {status:"invalid_volume"};
     const {rows:[estimate]}=await this.pool.query(`WITH fee AS (
       SELECT vexel_live.original_commission($3,$1::numeric,$8::numeric) AS original
-    ) SELECT trim_scale(round($1::numeric*$2::numeric,$4))::text AS margin,
+    ) SELECT requirements->>'initial' AS margin,requirements->>'maintenance' AS "maintenanceMargin",
       CASE WHEN $3::jsonb ? 'fx' THEN (abs((vexel_live.convert_fx($5,-original,$6,$7,$4,statement_timestamp())->>'amount')::numeric))::text
-        ELSE trim_scale(round(original,$4))::text END AS commission FROM fee`,
-    [lots,row.risk.marginPerLot,row.spec,row.precision,row.spread_version_id,row.spec.commission?.currency ?? row.currency,row.currency,row.ask]);
+        ELSE trim_scale(round(original,$4))::text END AS commission FROM fee
+      CROSS JOIN LATERAL vexel_live.margin_requirement($5,$2,$1::numeric,$7,$4,statement_timestamp()) requirements`,
+    [lots,row.risk,row.spec,row.precision,row.spread_version_id,row.spec.commission?.currency ?? row.currency,row.currency,row.ask]);
     const financing=await this.estimateFinancing(row,lots,side,holdingDays);
-    if (estimate.commission===null) return {status:"unavailable",financing};
+    if (estimate.commission===null || estimate.margin===null) return {status:"unavailable",financing};
     const client=await this.pool.connect();
     try {
       await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");

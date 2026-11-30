@@ -71,3 +71,5 @@ The controlled staging gateway now connects the customer terminal to the shared 
 See [isolated execution and evidence](LIVE_DATABASE_AND_EXECUTION_EVENTS.md).
 
 Migration 020 added an eight-category discovery catalogue and an isolated tick-value trade path. Commercial instrument activation, licensed pricing, tiered and maintenance margin, leverage overrides and concentration limits remain open.
+
+Migrations 021 and 022 add position-scoped tiered and maintenance margin with cutoff FX, and an API-backed staging maker-checker workspace. Asset-class/account policy precedence, concentration limits and provider entitlement authoring remain open.

@@ -1,0 +1,95 @@
+"use client";
+
+import { useState,type FormEvent } from "react";
+
+type Version={id:string;symbol:string;kind:string;status:string;effective_window:string;terms:object};
+type Workspace={role:string;rows:Version[];instruments:{id:string;symbol:string;display_name:string}[];
+  feeds:{id:string;provider:string;symbol:string;entitled:boolean;connection:string|null;last_event:string|null}[]};
+const allowed:Record<string,string[]>={policy_reviewer:["review","reject","return"],finance:["finance"],policy_activator:["activate","retire"]};
+
+export default function StagingPolicyWorkspace(){
+  const [token,setToken]=useState("");
+  const [workspace,setWorkspace]=useState<Workspace>();
+  const [status,setStatus]=useState("");
+  const [busy,setBusy]=useState(false);
+  const [selected,setSelected]=useState("");
+  const version=workspace?.rows.find(row=>row.id===selected);
+
+  async function request(path:string,body?:object){
+    const response=await fetch("/api/staging-policy"+path,{method:body ? "POST" : "GET",cache:"no-store",
+      headers:{Authorization:"Bearer "+token,...(body ? {"Content-Type":"application/json"} : {})},
+      body:body ? JSON.stringify(body) : undefined});
+    const result=await response.json();
+    if (!response.ok) throw new Error(String(result.reason ?? result.status));
+    return result;
+  }
+
+  async function load(event:FormEvent){
+    event.preventDefault();setBusy(true);setStatus("");
+    try {setWorkspace(await request(""));} catch(error) {setWorkspace(undefined);setStatus((error as Error).message);}
+    finally {setBusy(false);}
+  }
+
+  async function submit(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    const data=new FormData(event.currentTarget);
+    const action=String(data.get("action") ?? "propose");
+    setBusy(true);setStatus("");
+    try {
+      const body=action==="propose" ? {
+        instrumentId:data.get("instrument"),kind:data.get("kind"),terms:JSON.parse(String(data.get("terms"))),
+        effectiveFrom:new Date(String(data.get("from"))).toISOString(),effectiveTo:new Date(String(data.get("to"))).toISOString(),
+        reason:data.get("reason"),
+      } : {versionId:selected,reason:data.get("reason")};
+      const result=await request("/"+action,body);
+      setSelected(result.versionId);
+      setWorkspace(await request(""));
+      setStatus("Action recorded");
+    } catch(error) {setStatus((error as Error).message);}
+    finally {setBusy(false);}
+  }
+
+  return <main className="mx-auto max-w-5xl space-y-5 p-6">
+    <h1 className="text-2xl font-semibold">Staging policy approvals</h1>
+    <p>Isolated staging · No real-money authority</p>
+    <form onSubmit={load} className="grid max-w-xl gap-2">
+      <label>Staff access token <input className="w-full rounded border p-2" type="password" autoComplete="off"
+        value={token} required onChange={event=>{setToken(event.target.value);setWorkspace(undefined);}} /></label>
+      <button className="rounded border p-2" disabled={busy}>Load policies</button>
+    </form>
+    {status && <p role="status">{status.replaceAll("_"," ")}</p>}
+    {workspace && <>
+      <section className="space-y-2">
+        <h2 className="text-lg font-medium">Policy versions</h2>
+        <label>Policy version <select className="w-full rounded border p-2" value={selected} onChange={event=>setSelected(event.target.value)}>
+          <option value="">Select a policy version</option>
+          {workspace.rows.map(row=><option key={row.id} value={row.id}>{row.symbol} · {row.kind} · {row.status}</option>)}
+        </select></label>
+        {version && <><p>{version.effective_window}</p><pre className="overflow-auto rounded border p-3">{JSON.stringify(version.terms,null,2)}</pre></>}
+      </section>
+      {workspace.role==="policy_author" && <form onSubmit={submit} className="grid gap-2 rounded border p-4">
+        <h2 className="text-lg font-medium">Propose a policy</h2>
+        <label>Instrument <select name="instrument" required>{workspace.instruments.map(row=>
+          <option value={row.id} key={row.id}>{row.symbol} · {row.display_name}</option>)}</select></label>
+        <label>Policy type <select name="kind"><option value="specification">Instrument specification</option><option value="risk">Risk</option></select></label>
+        <label>Effective from (ISO UTC) <input name="from" placeholder="2026-12-01T00:00:00Z" required /></label>
+        <label>Effective until (ISO UTC) <input name="to" required /></label>
+        <label>Terms (JSON) <textarea name="terms" rows={10} className="w-full rounded border p-2" required /></label>
+        <label>Proposal reason <input name="reason" className="w-full rounded border p-2" required maxLength={255} /></label>
+        <button className="rounded border p-2" disabled={busy}>Submit proposal</button>
+      </form>}
+      {version && allowed[workspace.role] && <form onSubmit={submit} className="grid gap-2 rounded border p-4">
+        <label>Policy action <select name="action">{allowed[workspace.role].map(action=>
+          <option key={action} value={action}>{action==="finance" ? "Finance approval" : action}</option>)}</select></label>
+        <label>Decision reason <input name="reason" className="w-full rounded border p-2" required maxLength={255} /></label>
+        <button className="rounded border p-2" disabled={busy}>Record decision</button>
+      </form>}
+      {["operations","dealing"].includes(workspace.role) && <section>
+        <h2 className="text-lg font-medium">Reference feeds</h2>
+        {!workspace.feeds.length && <p>No feed permissions are configured.</p>}
+        {workspace.feeds.map(feed=><p key={feed.id}>{feed.provider} · {feed.symbol} · {feed.entitled ? "Entitled" : "Unavailable"}
+          {" · "}{feed.connection ?? "No connection evidence"}{feed.last_event ? " · "+feed.last_event : ""}</p>)}
+      </section>}
+    </>}
+  </main>;
+}

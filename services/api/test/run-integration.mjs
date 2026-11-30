@@ -42,6 +42,10 @@ try {
     const bundle = path.dirname(fileURLToPath(import.meta.resolve("embedded-postgres")));
     const { default: getBinaries } = await import(pathToFileURL(path.join(bundle, "binary.js")).href);
     const { pg_ctl: pgCtl } = await getBinaries();
+    const originalLibraryPath = process.env.LD_LIBRARY_PATH;
+    if (process.platform === "linux") {
+      process.env.LD_LIBRARY_PATH = [path.resolve(path.dirname(pgCtl), "../lib"), originalLibraryPath].filter(Boolean).join(path.delimiter);
+    }
     const port = await availablePort();
     const password = randomBytes(24).toString("hex");
     temporary = await mkdtemp(path.join(tmpdir(), "vexel-pg-"));

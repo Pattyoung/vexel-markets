@@ -27,6 +27,11 @@ To exercise staging registration, select **Register** on the terminal with anoth
 
 From the launcher terminal, type `higher` or `lower` to issue changed test marks, `stale` to publish expired marks and stop refresh, or `quotes` to restore fresh baseline marks. Use those controls to exercise price movement, pending orders and protection. Type `quit` to stop the services and dispose of the database. Launch again for new fixtures. A browser reload keeps persisted records for the current run. No local registration or trading test writes to a production data store.
 
+## Two quick acceptance exercises
+
+- **Trade and close.** In the eligible staging account, buy 0.2 lots of STAGE-CFD. Check the fill, margin and opening commission in the account views. Open **Close position**, enter 0.1 lots, and confirm the partial close. Close the remainder and check the final execution and transaction history. If the price changes while the ticket is pinned, review the displayed requote before acting.
+- **Approve a test policy.** Open the policy workspace with the author token, choose SPX and the risk policy type, and enter an effective window covering the current UTC time. Use fixture terms `{"marginPerLot":"100","maxAccountLots":"5","maxGrossLots":"10"}` and give a reason. Load the workspace with the reviewer, Finance and activator tokens in that order to record each distinct decision. An approved risk policy alone leaves discovery listings untradeable.
+
 ## Automated verification
 
 ```powershell

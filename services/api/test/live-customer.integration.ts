@@ -111,9 +111,12 @@ test("serves isolated verified customer sessions and rights-gated reference pric
     const {rows:[historyGrant]}=await pool.query(`INSERT INTO vexel_live.reference_history_grants
       (permission_id,evidence_reference,effective_window,storage_allowed,customer_display,reviewed_by,activated_by)
       VALUES($1,'isolated history fixture',tstzrange(now()-interval '1 minute',now()+interval '1 hour','[)'),true,true,$2,$3)
-      RETURNING id`,[permission,reviewer,activator]);
+      RETURNING id,recorded_at`,[permission,reviewer,activator]);
     await market.guard("test-fixture-provider","feed_disconnected");
     expect((await market.catalog())[0].reference).toBeNull();
+    // PostgreSQL stores microseconds but the fixture's receivedAt is whole milliseconds.
+    // Advance past the grant's recorded millisecond so these observations are received after approval.
+    while (Date.now()<=historyGrant.recorded_at.getTime()) await new Promise(resolve=>setTimeout(resolve,1));
     await market.ingest(delivery("3"));
     await market.ingest(delivery("4"));
     expect((await market.catalog())[0].reference).not.toBeNull();

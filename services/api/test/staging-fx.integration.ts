@@ -106,6 +106,15 @@ test.each([
       if (terms.currency==="USD") expect(report.fxResiduals).toMatchObject({truncated:false,totals:expect.arrayContaining([
         {scope:"account",currency:"USD",numerator:"11",denominator:"2600"},
       ])});
+      const inspection={accountId:fixture.account,reason:"Verify fixture journal scopes"};
+      expect(await call("operations/staging-accounting/inspect",inspection,randomUUID(),403)).toEqual({status:"forbidden"});
+      const customerAccess=access;
+      access=fixture.financeToken;
+      expect(await call("operations/staging-accounting/inspect",inspection)).toMatchObject({reconciled:true,
+        periods:[expect.objectContaining({entity:"staging-fixture",closed_at:null})]});
+      access=customerAccess;
+      expect((await client.query(`SELECT 1 FROM vexel_live.audit_outbox
+        WHERE kind='staging.accounting.inspected.v1' AND evidence @> $1::jsonb`,[inspection])).rowCount).toBe(1);
       const {rows:postings}=await client.query(`SELECT kind,debit,credit,amount::text,currency FROM vexel_live.journals
         WHERE event_id=$1 AND kind LIKE 'functional_%' ORDER BY kind`,[partialResult.executionId]);
       expect(postings).toEqual([

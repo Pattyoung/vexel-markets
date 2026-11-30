@@ -51,7 +51,11 @@ export async function browserStaging(connectionString:string,origin:string,sourc
       GRANT USAGE ON ALL SEQUENCES IN SCHEMA vexel_live TO ${role}`);
     const id=(await owner.query("SELECT database_id FROM vexel_live.environment")).rows[0].database_id;
     let token="";
-    const auth=new CustomerAuth(runtime,async(_email,_purpose,code)=>{token=code;});
+    const financeSubject=randomUUID(),financeToken="test.finance."+randomUUID();
+    const auth=new CustomerAuth(runtime,async(_email,_purpose,code)=>{token=code;},async credential=>
+      credential===financeToken ? {issuer:"staging-test-staff",subject:financeSubject,staffOnly:true} : undefined);
+    await owner.query("INSERT INTO vexel_live.identities(id,issuer,subject,role) VALUES($1,'staging-test-staff',$1::uuid::text,'finance')",
+      [financeSubject]);
     app=await stagingTerminal(runtime,auth,{database,id},[origin]);
     app.server.listen(0,"127.0.0.1");await once(app.server,"listening");
     const port=(app.server.address() as {port:number}).port;
@@ -125,7 +129,7 @@ export async function browserStaging(connectionString:string,origin:string,sourc
     if (fx?.functionalPosting) await owner.query(`INSERT INTO vexel_live.functional_accounting_periods
       (entity,effective_window,authorized_by,reason) VALUES('staging-fixture',tstzrange(now()-interval '1 minute',
         now()+interval '1 hour','[)'),$1,'fixture accounting period')`,[reviewer]);
-    return {port,account,alternate,instrument,secondary,owner,close,challenge:()=>token,
+    return {port,account,alternate,instrument,secondary,owner,close,financeToken,challenge:()=>token,
       async fund(email:string){
         const {rows:[customer]}=await owner.query("SELECT identity_id FROM vexel_live.credentials WHERE email=$1 AND verified",[email]);
         await owner.query("INSERT INTO vexel_live.accounts(id,customer_id,legal_entity,currency) VALUES($1,$3,'staging-fixture',$4),($2,$3,'staging-fixture',$4)",

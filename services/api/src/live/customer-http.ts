@@ -96,7 +96,7 @@ export class LiveCustomerApi {
         reply(response,200,await this.staging.financing.status());return true;
       }
       if (path==="/v1/live/operations/staging-accounting/inspect" && request.method==="POST" && this.staging) {
-        if (actor.role!=="operations") {reply(response,403,{status:"forbidden"});return true;}
+        if (actor.role!=="operations" && actor.role!=="finance") {reply(response,403,{status:"forbidden"});return true;}
         let body:Body;
         try {body=await read(request);} catch {reply(response,400,{status:"invalid_body"});return true;}
         const account=field(body,"accountId"),reason=field(body,"reason").trim();

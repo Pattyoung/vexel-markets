@@ -33,8 +33,9 @@ let start;
 let backup;
 let testExitCode = 1;
 const local = process.argv.includes("--local") || process.argv.includes("--local-check");
+const browser = process.argv.includes("--browser");
 try {
-  let url = local ? undefined : process.env.TEST_DATABASE_URL;
+  let url = local || browser ? undefined : process.env.TEST_DATABASE_URL;
   if (!url) {
     const { default: EmbeddedPostgres } = await import("embedded-postgres");
     // Use the pinned test package's platform-specific pg_ctl to shut down cleanly on Windows too.
@@ -66,7 +67,6 @@ try {
     url = `postgresql://postgres:${password}@127.0.0.1:${port}/postgres`;
   }
 
-  const browser=process.argv.includes("--browser");
   const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"../../..");
   const safeEnvironment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /^(path|pathext|systemroot|windir|comspec|temp|tmp|localappdata|appdata|userprofile|home|lang|playwright_channel|playwright_browsers_path)$/i.test(key)));

@@ -34,6 +34,7 @@ export async function stagingTerminal(pool:Pool,auth:CustomerAuth,identity:{data
       while (wake && !stopped) {
         wake=false;
         await staging.instructions.work();
+        await staging.financing.work();
         await staging.monitorRisk();
       }
     })().catch(()=>console.error("Staging instruction processing interrupted"))

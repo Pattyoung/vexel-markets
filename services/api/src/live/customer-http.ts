@@ -90,6 +90,11 @@ export class LiveCustomerApi {
         await this.auth.accessEvent(actor,"staging_fx_inspected",correlation);
         reply(response,200,await this.staging.fxStatus());return true;
       }
+      if (path==="/v1/live/operations/staging-financing" && request.method==="GET" && this.staging) {
+        if (actor.role!=="operations") {reply(response,403,{status:"forbidden"});return true;}
+        await this.auth.accessEvent(actor,"staging_financing_inspected",correlation);
+        reply(response,200,await this.staging.financing.status());return true;
+      }
       const [,controlled,action]=path.match(/^\/v1\/live\/operations\/reference\/([^/]+)\/(suspend|resume)$/) ?? [];
       if (controlled && request.method==="POST") {
         if (actor.role!=="operations") {reply(response,403,{status:"forbidden"});return true;}
@@ -143,7 +148,7 @@ export class LiveCustomerApi {
         reply(response,200,{environment:this.environment,bars:await this.staging.chart(query.get("instrument") ?? "",query.get("frame") ?? "")});
         return true;
       }
-      const [,account,resource]=path.match(/^\/v1\/live\/accounts\/([^/]+)\/(positions|history|orders|transactions|requotes|close|valuation|estimate|instructions)$/) ?? [];
+      const [,account,resource]=path.match(/^\/v1\/live\/accounts\/([^/]+)\/(positions|history|orders|transactions|requotes|close|valuation|estimate|instructions|financing)$/) ?? [];
       if (!account || !uuid.test(account)) { reply(response,404,{status:"not_found"});return true; }
       const allowed=await this.pool.query("SELECT 1 FROM vexel_live.accounts WHERE id=$1 AND customer_id=$2",[account,actor.id]);
       if (!allowed.rowCount) {
@@ -181,6 +186,9 @@ export class LiveCustomerApi {
       }
       if (request.method==="GET" && resource==="valuation" && this.staging) {
         reply(response,200,{environment:this.environment,valuation:await this.staging.valuation(account)});return true;
+      }
+      if (request.method==="GET" && resource==="financing" && this.staging) {
+        reply(response,200,{environment:this.environment,rows:await this.staging.financing.history(account)});return true;
       }
       if (request.method!=="GET") { reply(response,405,{status:"method_not_allowed"});return true; }
       const statements:Record<string,string>={
@@ -256,7 +264,7 @@ export class LiveCustomerApi {
           (SELECT coalesce(max(sequence),0)::text FROM vexel_live.terminal_events WHERE account_id=$1 OR kind='quote') AS sequence`,[accountId])).rows[0] : {};
         const snapshots=JSON.stringify({type:"snapshot",environment:this.environment,instruments:await this.instruments(),accounts,
           ...(account ? {accountId,...account,...detail} : {}),
-          ...(this.staging && accountId ? {valuation:await this.staging.valuation(accountId),
+          ...(this.staging && accountId ? {valuation:await this.staging.valuation(accountId),financing:await this.staging.financing.history(accountId),
             instructions:await this.staging.instructions.list(accountId)} : {})});
         if (ws.bufferedAmount>128*1024) ws.close(1013,"Consumer too slow");
         else if (snapshots!==last && ws.readyState===WebSocket.OPEN) { ws.send(snapshots);last=snapshots; }

@@ -8,7 +8,8 @@ import { CustomerAuth } from "../src/live/customer-auth";
 import type { stagingTerminal as StagingTerminal } from "../src/live/staging-http";
 
 export {WebSocket};
-export async function browserStaging(connectionString:string,origin:string,source?:typeof StagingTerminal, portfolio=false, fx?:{currency:string;primaryProfit:string;secondaryProfit:string}){
+export async function browserStaging(connectionString:string,origin:string,source?:typeof StagingTerminal, portfolio=false,
+  fx?:{currency:string;primaryProfit:string;secondaryProfit:string;financingCutoff?:Date}){
   const load=createRequire(__filename);
   load("reflect-metadata");
   const stagingTerminal=source ?? (load("../dist/live/staging-http") as {stagingTerminal:typeof StagingTerminal}).stagingTerminal;
@@ -42,7 +43,9 @@ export async function browserStaging(connectionString:string,origin:string,sourc
         vexel_live.identity_challenges,vexel_live.identity_throttle,vexel_live.security_events,vexel_live.orders,
         vexel_live.fills,vexel_live.allocations,vexel_live.journals,vexel_live.audit_outbox,vexel_live.terminal_events,
         vexel_live.requote_offers,vexel_live.requote_resolutions,vexel_live.staging_instructions,
-        vexel_live.staging_instruction_history,vexel_live.staging_instruction_requests,vexel_live.staging_risk_events TO ${role};
+        vexel_live.staging_instruction_history,vexel_live.staging_instruction_requests,vexel_live.staging_risk_events,
+        vexel_live.financing_batches,vexel_live.financing_accruals,vexel_live.financing_postings,
+        vexel_live.financing_failures,vexel_live.functional_financing_journals TO ${role};
       GRANT UPDATE ON vexel_live.credentials,vexel_live.sessions,vexel_live.identity_challenges,vexel_live.identity_throttle,
         vexel_live.accounts,vexel_live.instruments,vexel_live.requote_offers,vexel_live.staging_instructions TO ${role};
       GRANT USAGE ON ALL SEQUENCES IN SCHEMA vexel_live TO ${role}`);
@@ -73,7 +76,11 @@ export async function browserStaging(connectionString:string,origin:string,sourc
         sessionFrom:new Date(Date.now()-60000).toISOString(),sessionTo:new Date(Date.now()+3600000).toISOString()};
       const entitlement=await approve(id,"test_entitlement",{...band,purpose:"execution_fixture"});
       const spec=await approve(id,"specification",{...band,method:"linear",contractSize:"100",minLots:"0.1",maxLots:"5",lotStep:"0.1",
-        commissionPerLot:"2",financing:"none",profitCurrency,
+        commissionPerLot:"2",financing:fx?.financingCutoff && assetClass==="forex" ? {
+          method:"cash_per_lot",currency:"EUR",longRate:"1.25",shortRate:"-2",precision:2,rounding:"half_away_from_zero",
+          timezone:"UTC",weekends:"calendar",holidays:[],
+          windows:[{business_date:fx.financingCutoff.toISOString().slice(0,10),cutoff:fx.financingCutoff.toISOString(),days:3}],
+        } : "none",profitCurrency,
         ...(fx ? {baseCurrency:"GBP",quoteCurrency:"EUR",commission:{method:"per_lot",amount:"2",currency:"EUR"},
           fx:{selection:"direct_then_ordered_bridge",side:"signed_liquidation",providers:["staging-fixture"],bridges:["EUR"],maxAgeMs:30000,
             functionalCurrency:"GBP",functionalPrecision:3}} : {}),
@@ -105,6 +112,15 @@ export async function browserStaging(connectionString:string,origin:string,sourc
     await owner.query(`INSERT INTO vexel_live.chart_accounts(chart_id,purpose,code,book)
       SELECT $1,purpose,purpose,book FROM (VALUES ('customer_liability','customer'),('cash_control','customer'),
         ('dealing','broker'),('commission','broker'),('broker_control','broker')) c(purpose,book)`,[chart]);
+    if (fx?.financingCutoff) {
+      const functional=randomUUID();
+      await owner.query(`INSERT INTO vexel_live.charts(id,entity,currency,precision,active_window,approved_by,evidence_reference)
+        VALUES($1,'staging-fixture','GBP',3,tstzrange(now()-interval '1 minute',now()+interval '1 hour','[)'),$2,'staging only')`,[functional,reviewer]);
+      await owner.query(`INSERT INTO vexel_live.chart_accounts(chart_id,purpose,code,book)
+        SELECT chart_id,purpose,purpose,'broker' FROM unnest($1::uuid[]) chart_id
+        CROSS JOIN unnest(ARRAY['financing_income','financing_expense']) purpose
+        UNION ALL SELECT $2,'broker_control','broker_control','broker'`,[[chart,functional],functional]);
+    }
     return {port,account,alternate,instrument,secondary,owner,close,challenge:()=>token,
       async fund(email:string){
         const {rows:[customer]}=await owner.query("SELECT identity_id FROM vexel_live.credentials WHERE email=$1 AND verified",[email]);

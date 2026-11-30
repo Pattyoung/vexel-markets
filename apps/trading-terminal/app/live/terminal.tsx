@@ -9,7 +9,9 @@ type Price={bid:string;ask:string;provider?:string;validUntil?:string};
 type TestQuote=Price & {quoteId:string;instrumentId:string;spread:string;referenceBid:string;referenceAsk:string;priceOrigin:"test_fixture";validUntil:string};
 type Instrument={id:string;symbol:string;asset_class:string;reference?:Price|null;indicative?:Price|null;testQuote?:TestQuote|null;
   specification?:{contractSize?:string;minLots?:string;maxLots?:string;lotStep?:string;profitCurrency?:string;commissionPerLot?:string;
-    financing?:string;tick?:string;sessionFrom?:string;sessionTo?:string}};
+    financing?:string;financingTerms?:{longRate:string;shortRate:string;currency:string;method:string;timezone:string};
+    nextFinancing?:{cutoff:string;days:number};
+    tick?:string;sessionFrom?:string;sessionTo?:string}};
 type Position={position_id:string;instrument_id:string;remaining:string;margin:string};
 type Conversion={sourceAmount:string;sourceCurrency:string;amount:string;currency:string;
   legs:{base:string;quote:string;side:"bid"|"ask";rate:string;inverse:boolean}[]};
@@ -22,11 +24,12 @@ type Offer={id:string;price:string;decision:string|null;expires_at:string;quote_
 type Transaction={event_id:string;kind:string;amount:string;currency:string};
 type History={position_id:string;price:string;delta:string;pnl:string;commission:string;executed_at:string;
   fx_evidence?:{pnl:Conversion;commission:Conversion}};
+type Financing={id:string;cutoff:string;posted_at:string|null;evidence:{fx:Conversion;days:number}};
 type Instruction={id:string;kind:string;side:string;instrument_id:string;position_id:string|null;state:string;revision:number;
   terms:Record<string,string>;last_decision:string};
 type Snapshot={type:string;environment:"live"|"staging_test";accountId?:string;sequence?:string;accounts:Account[];
   instruments:Instrument[];positions?:Position[];orders?:Order[];requotes?:Offer[];valuation?:Valuation;transactions?:Transaction[];
-  history?:History[];instructions?:Instruction[]};
+  history?:History[];instructions?:Instruction[];financing?:Financing[]};
 
 const categories:Record<string,string>={forex:"Forex",metals:"Metals",energies:"Energies",indices:"Indices",stocks:"Stock CFDs",crypto:"Cryptocurrency CFDs"};
 
@@ -268,6 +271,10 @@ export function LiveTerminal(){
             {pinned && <p>Requested test quote {pinned.bid} / {pinned.ask}</p>}
             {estimate?.status==="invalid_volume" && <p role="alert">Volume is outside the instrument limits or increment.</p>}
             {estimate?.status==="estimated" && <p>Estimated margin {estimate.margin} {estimate.currency} · Commission {estimate.commission}</p>}
+            {spec?.financingTerms && <p>Financing rates · Long {spec.financingTerms.longRate} · Short {spec.financingTerms.shortRate}
+              {" · "}{spec.financingTerms.currency} · {spec.financingTerms.method.replaceAll("_"," ")} · {spec.financingTerms.timezone}</p>}
+            {spec?.nextFinancing && <p>Next rollover {new Date(spec.nextFinancing.cutoff).toISOString()}
+              {" · "}{spec.nextFinancing.days} chargeable days</p>}
             <button className="action" disabled={!account?.eligible || !orderQuote || estimate?.status!=="estimated" || submitting}
               onClick={()=>{if(orderQuote)void submit("orders",{type:"market",side,lots,instrument:orderQuote.instrumentId,quote:orderQuote.quoteId,
                 price:side==="buy" ? orderQuote.ask : orderQuote.bid});}}>Submit test market order</button>
@@ -338,6 +345,11 @@ export function LiveTerminal(){
           {fill.fx_evidence && <p>Commission {conversionText(fill.fx_evidence.commission)}</p>}
         </div>)}</section>
         <section className="panel p-4"><h2>Account transactions</h2>{detail?.transactions?.map(item=><p key={item.event_id+item.kind}>{item.kind} · {item.amount} {item.currency}</p>)}</section>
+        {staging && <section className="panel p-4"><h2>Financing history</h2>
+          {!detail?.financing?.length && <p>No financing accruals.</p>}
+          {detail?.financing?.map(item=><p key={item.id}>{item.posted_at ? "Posted" : "Accrued"} · {new Date(item.cutoff).toISOString()}
+            {" · "}{item.evidence.days} chargeable days · {conversionText(item.evidence.fx)}</p>)}
+        </section>}
       </div>
     </>}
     {message && <p role="alert">{message}</p>}

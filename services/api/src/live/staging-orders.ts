@@ -5,6 +5,7 @@ import { CustomerAuth } from "./customer-auth";
 import { LiveExecution } from "./execution";
 import { reconcileLiveAccount } from "./reconcile";
 import { StagingInstructions } from "./staging-instructions";
+import { StagingFinancing } from "./staging-financing";
 import { executableStagingQuotes,quotes,verifiedQuote } from "./staging-quotes";
 
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -13,6 +14,7 @@ const field=(body:Record<string,unknown>,key:string)=>typeof body[key]==="string
 export class StagingOrders {
   private readonly execution:LiveExecution;
   readonly instructions:StagingInstructions;
+  readonly financing:StagingFinancing;
 
   private constructor(private readonly pool:Pool,auth:CustomerAuth) {
     this.execution=new LiveExecution(pool,async credential=>{
@@ -26,6 +28,7 @@ export class StagingOrders {
         VALUES($1,$2,'valuation',$3)`,[order.account,fill.executionId,report]);
     });
     this.instructions=new StagingInstructions(pool,this.execution,client=>this.executableQuotes(client));
+    this.financing=new StagingFinancing(pool);
   }
 
   static async open(pool:Pool,auth:CustomerAuth,expected:{database:string;id:string}) {
@@ -45,7 +48,12 @@ export class StagingOrders {
     return (await this.pool.query(`SELECT i.id,i.symbol,i.asset_class,'staging_test_only' AS trading_status,
       CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('contractSize',s.terms->>'contractSize','minLots',s.terms->>'minLots',
         'maxLots',s.terms->>'maxLots','lotStep',s.terms->>'lotStep','profitCurrency',s.terms->>'profitCurrency',
-        'commissionPerLot',s.terms->>'commissionPerLot','financing',s.terms->>'financing','tick',s.terms->'pricing'->>'tick',
+        'commissionPerLot',s.terms->>'commissionPerLot','financing',s.terms->>'financing',
+        'financingTerms',CASE WHEN jsonb_typeof(s.terms->'financing')='object' THEN s.terms->'financing'-'windows' END,
+        'nextFinancing',(SELECT to_jsonb(w) FROM vexel_live.financing_windows(
+          CASE WHEN jsonb_typeof(s.terms->'financing')='object' THEN s.terms->'financing' ELSE '{"windows":[]}' END) w
+          WHERE w.cutoff>statement_timestamp() AND w.days>0 ORDER BY w.cutoff LIMIT 1),
+        'tick',s.terms->'pricing'->>'tick',
         'sessionFrom',s.terms->>'sessionFrom','sessionTo',s.terms->>'sessionTo') END AS specification
       FROM vexel_live.instruments i LEFT JOIN vexel_live.effective_trading_versions s ON s.instrument_id=i.id AND s.kind='specification'
       ORDER BY i.symbol LIMIT 500`)).rows;

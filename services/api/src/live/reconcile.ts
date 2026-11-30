@@ -35,6 +35,17 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     SELECT *,CASE WHEN spec ? 'fx' THEN (expected_pnl_fx->>'amount')::numeric ELSE round(original_pnl,precision) END AS expected_pnl,
       CASE WHEN spec ? 'fx' THEN abs((expected_fee_fx->>'amount')::numeric) ELSE round(original_fee,precision) END AS expected_fee
     FROM converted
+  ), financing AS (
+    SELECT a.id,a.evidence AS actual,vexel_live.financing_evidence(a.batch_id,a.position_id) AS expected
+    FROM vexel_live.financing_accruals a JOIN vexel_live.financing_postings p ON p.accrual_id=a.id WHERE a.account_id=$1
+  ), functional_financing_differences AS (
+    (SELECT f.id,l.* FROM financing f CROSS JOIN LATERAL vexel_live.functional_financing_line(f.id,f.expected) l
+      EXCEPT ALL SELECT j.accrual_id,j.chart_id,j.entity,j.currency,j.debit,j.credit,j.amount
+        FROM vexel_live.functional_financing_journals j JOIN financing f ON f.id=j.accrual_id)
+    UNION ALL
+    (SELECT j.accrual_id,j.chart_id,j.entity,j.currency,j.debit,j.credit,j.amount
+        FROM vexel_live.functional_financing_journals j JOIN financing f ON f.id=j.accrual_id
+      EXCEPT ALL SELECT f.id,l.* FROM financing f CROSS JOIN LATERAL vexel_live.functional_financing_line(f.id,f.expected) l)
   ), expected_postings AS (
     SELECT e.id AS event_id,j.kind,j.book,j.debit,j.credit,j.amount
     FROM expected e CROSS JOIN LATERAL (VALUES
@@ -46,6 +57,8 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
       ('commission','broker','broker_control','commission',expected_fee)
     ) j(kind,book,debit,credit,amount) WHERE j.amount>0
     UNION ALL SELECT id,'test_seed','customer','cash_control','customer_liability',amount FROM vexel_live.test_opening_evidence WHERE account_id=$1
+    UNION ALL SELECT f.id,'financing',l.* FROM financing f
+      CROSS JOIN LATERAL vexel_live.financing_lines((f.expected->'fx'->>'amount')::numeric) l
   ), actual_postings AS (
     SELECT event_id,kind,book,debit,credit,amount FROM vexel_live.journals WHERE account_id=$1
   ), posting_differences AS (
@@ -93,14 +106,27 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     UNION ALL SELECT 'missing_fill',o.id FROM vexel_live.orders o LEFT JOIN vexel_live.fills f ON f.order_id=o.id
       WHERE o.account_id=$1 AND o.decision='filled' AND f.id IS NULL
     UNION ALL SELECT 'posting_mismatch',event_id FROM posting_differences
+    UNION ALL SELECT 'financing_evidence_mismatch',id FROM financing WHERE expected IS NULL OR actual IS DISTINCT FROM expected
+    UNION ALL SELECT 'functional_financing_posting_mismatch',id FROM functional_financing_differences
     UNION ALL SELECT CASE WHEN original_pnl IS NULL THEN 'valuation_unavailable' ELSE 'fx_valuation_unavailable' END,position_id
       FROM open_marks WHERE pnl IS NULL
   )
   SELECT trim_scale(coalesce((SELECT sum(amount) FROM vexel_live.test_opening_evidence WHERE account_id=$1),0)
-    +coalesce((SELECT sum(expected_pnl-expected_fee) FROM expected),0))::text AS "expectedBalance",
+    +coalesce((SELECT sum(expected_pnl-expected_fee) FROM expected),0)
+    +coalesce((SELECT sum((expected->'fx'->>'amount')::numeric) FROM financing),0))::text AS "expectedBalance",
     trim_scale((SELECT balance FROM vexel_live.balances WHERE account_id=$1))::text AS "actualBalance",
     trim_scale(coalesce((SELECT sum(expected_pnl) FROM expected),0))::text AS "realizedPnl",
     trim_scale(coalesce((SELECT sum(expected_fee) FROM expected),0))::text AS commission,
+    trim_scale(coalesce((SELECT sum((expected->'fx'->>'amount')::numeric) FROM financing),0))::text AS financing,
+    coalesce((SELECT jsonb_agg(jsonb_build_object('batchId',b.id,'positionId',f.position_id,
+      'status',CASE WHEN a.id IS NULL THEN 'accrual_pending' ELSE 'posting_pending' END) ORDER BY b.cutoff,f.position_id)
+      FROM vexel_live.financing_batches b JOIN vexel_live.fills f ON f.version=1 AND f.specification_id=b.specification_id
+      JOIN vexel_live.orders o ON o.id=f.order_id
+      LEFT JOIN vexel_live.financing_accruals a ON a.batch_id=b.id AND a.position_id=f.position_id
+      LEFT JOIN vexel_live.financing_postings p ON p.accrual_id=a.id
+      WHERE o.account_id=$1 AND f.executed_at<b.cutoff AND p.accrual_id IS NULL
+        AND (SELECT sum(h.delta) FROM vexel_live.fills h WHERE h.position_id=f.position_id AND h.executed_at<b.cutoff)<>0
+    ),'[]') AS "financingPending",
     trim_scale(coalesce((SELECT sum(expected_margin) FROM current_positions),0))::text AS "usedMargin",
     CASE WHEN NOT EXISTS(SELECT 1 FROM open_marks WHERE pnl IS NULL)
       THEN trim_scale(coalesce((SELECT sum(pnl) FROM open_marks),0))::text END AS "unrealizedPnl",

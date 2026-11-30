@@ -19,3 +19,5 @@ GRANT INSERT ON vexel_live.staging_instructions,vexel_live.staging_instruction_h
   vexel_live.staging_instruction_requests TO vexel_staging_runtime;
 GRANT UPDATE ON vexel_live.staging_instructions TO vexel_staging_runtime;
 GRANT INSERT ON vexel_live.staging_risk_events TO vexel_staging_runtime;
+GRANT INSERT ON vexel_live.financing_batches,vexel_live.financing_accruals,vexel_live.financing_postings,
+  vexel_live.financing_failures,vexel_live.functional_financing_journals TO vexel_staging_runtime;

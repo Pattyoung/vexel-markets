@@ -195,11 +195,18 @@ export class LiveExecution {
       const governedFx=spec.fx!==undefined;
       const feeCurrency=spec.commission?.currency ?? account.currency;
       if (execution.model!=="instant" || execution.exactPrice!==true || execution.rounding!=="half_away_from_zero"
-        || spec.method!=="linear" || spec.financing!=="none"
+        || spec.method!=="linear"
         || (!governedFx && (spec.profitCurrency!==account.currency || spec.commission!==undefined))
         || (governedFx && (![spec.profitCurrency,feeCurrency].every(value=>typeof value==="string" && /^[A-Z]{3}$/.test(value))))
         || ![spec.contractSize,spec.minLots,spec.maxLots,spec.lotStep,risk.marginPerLot,risk.maxAccountLots,risk.maxGrossLots].every(atoms)
         || (!spec.commission && spec.commissionPerLot!=="0" && !atoms(spec.commissionPerLot))) return;
+      if (spec.financing!=="none") {
+        const {rows:[schedule]}=await db.query(`SELECT vexel_live.valid_financing($1::jsonb->'financing')
+          AND ($1::jsonb->'financing'->>'method'<>'annual_percent'
+            OR $1::jsonb->'financing'->>'currency'=$1::jsonb->>'quoteCurrency')
+          AND ($1::jsonb->'financing'->>'currency'=$2 OR $1::jsonb ? 'fx') AS valid`,[spec,account.currency]);
+        if (!schedule.valid) return;
+      }
       const lots=atoms(req.lots)!;
       if (lots<atoms(spec.minLots)! || lots>atoms(spec.maxLots)! || lots%atoms(spec.lotStep)!!==0n) return "risk_rejected";
       if (portfolio.length>1 && !position) {

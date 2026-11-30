@@ -80,6 +80,8 @@ test("customer submits a reconciled staging trade from the terminal",async({page
     await expect(page.getByText(/Balance 1154 USD · Equity 1154 · Used margin 0/)).toBeVisible();
     await expect(page.getByText("No open positions are available.")).toBeVisible();
     await expect(page.getByRole("heading",{name:"Execution history"})).toBeVisible();
+    await expect(page.getByRole("heading",{name:"Financing history"})).toBeVisible();
+    await expect(page.getByText("No financing accruals.")).toBeVisible();
     await expect(page.getByText(/commission · 1.2 USD/)).toBeVisible();
     const {rows:[counts]}=await fixture.owner.query(`SELECT
       (SELECT count(*)::int FROM vexel_live.fills) AS fills,

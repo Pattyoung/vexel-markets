@@ -1,50 +1,14 @@
 import type { Pool,PoolClient } from "pg";
 import { randomUUID } from "node:crypto";
-import { atoms,price, type Policy } from "../market/pricing";
+import { atoms } from "../market/pricing";
 import { CustomerAuth } from "./customer-auth";
 import { LiveExecution } from "./execution";
 import { reconcileLiveAccount } from "./reconcile";
 import { StagingInstructions } from "./staging-instructions";
+import { executableStagingQuotes,quotes,verifiedQuote } from "./staging-quotes";
 
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const field=(body:Record<string,unknown>,key:string)=>typeof body[key]==="string" ? body[key] as string : "";
-
-// The same active, session-bound provenance is used for the ticket and its estimate.
-// Execution independently revalidates these conditions under the writer's account/instrument locks.
-const quotes=`SELECT DISTINCT ON(q.instrument_id) q.id,q.instrument_id,q.bid,q.ask,q.reference_bid,q.reference_ask,
-  q.valid_until,q.source_at,q.received_at,q.sequence,q.entitlement_id,q.provider,q.provider_symbol,q.spread_version_id,
-  s.terms AS spec,r.terms AS risk,q.origin,clock_timestamp() AS checked_at,t.terms AS entitlement
-  FROM vexel_live.quotes q
-  JOIN vexel_live.effective_trading_versions s ON s.id=q.spread_version_id AND s.instrument_id=q.instrument_id AND s.kind='specification'
-  JOIN vexel_live.effective_trading_versions t ON t.id=q.entitlement_id AND t.instrument_id=q.instrument_id AND t.kind='test_entitlement'
-  JOIN vexel_live.effective_trading_versions r ON r.instrument_id=q.instrument_id AND r.kind='risk'
-  JOIN vexel_live.effective_trading_versions e ON e.instrument_id=q.instrument_id AND e.kind='execution'
-  WHERE vexel_live.fixture_evidence_allowed() AND q.origin='test_fixture'
-    AND t.terms->>'provider'=q.provider AND t.terms->>'feed'=q.feed AND t.terms->>'providerSymbol'=q.provider_symbol
-    AND s.terms->>'provider'=q.provider AND s.terms->>'feed'=q.feed
-    AND e.terms @> '{"model":"instant","exactPrice":true}'::jsonb
-    AND q.sequence=(SELECT max(latest.sequence) FROM vexel_live.quotes latest WHERE latest.instrument_id=q.instrument_id)
-    AND q.source_at<=q.received_at AND q.received_at<=clock_timestamp() AND q.valid_until>clock_timestamp()
-  ORDER BY q.instrument_id,q.sequence DESC`;
-
-function session(row:{checked_at:Date;spec:Record<string,unknown>;entitlement:Record<string,unknown>}) {
-  const now=row.checked_at.getTime();
-  return [row.spec,row.entitlement].every(terms=>Date.parse(String(terms.sessionFrom))<=now && Date.parse(String(terms.sessionTo))>now);
-}
-
-function verifiedQuote(row:Record<string,any>) {
-  if (!session(row as Parameters<typeof session>[0])) return false;
-  const policy=row.spec.pricing as Policy|undefined;
-  if (!policy || !atoms(policy.tick) || ![policy.spreadTicks,policy.maxSpreadTicks,policy.recoveryTicks,policy.maxAgeMs,policy.futureSkewMs,policy.maxMoveBps]
-    .every(value=>Number.isSafeInteger(value) && Number(value)>=0) || policy.spreadTicks<1 || policy.maxSpreadTicks!<policy.spreadTicks ||
-    policy.recoveryTicks<2 || policy.maxAgeMs<=policy.futureSkewMs || policy.maxMoveBps<1) return false;
-  const validUntil=row.valid_until.getTime(), source=row.source_at.getTime();
-  if (validUntil>source+policy.maxAgeMs) return false;
-  const computed=price(policy,{status:"available",reason:"staging",count:policy.recoveryTicks,epoch:row.instrument_id,validUntil},
-    {raw:null,bid:row.reference_bid,ask:row.reference_ask,sourceAt:row.source_at.toISOString(),replayAt:source,
-      receivedAt:row.received_at.getTime(),epoch:row.instrument_id},row.checked_at.getTime()).quote;
-  return Boolean(computed && atoms(computed.bid)===atoms(row.bid) && atoms(computed.ask)===atoms(row.ask));
-}
 
 export class StagingOrders {
   private readonly execution:LiveExecution;
@@ -55,7 +19,8 @@ export class StagingOrders {
       const actor=await auth.principal(credential);
       return actor?.role==="customer" ? {customerId:actor.id,correlationId:randomUUID()} : undefined;
     },async(client,order,fill)=>{
-      const report=await reconcileLiveAccount(client,order.account,[order.quote]);
+      const marks=await executableStagingQuotes(client);
+      const report=await reconcileLiveAccount(client,order.account,marks.map(mark=>mark.quoteId));
       if (!report.reconciled) throw new Error("Staging fill failed independent reconciliation");
       await client.query(`INSERT INTO vexel_live.terminal_events(account_id,source_id,kind,evidence)
         VALUES($1,$2,'valuation',$3)`,[order.account,fill.executionId,report]);
@@ -87,12 +52,7 @@ export class StagingOrders {
   }
 
   async executableQuotes(database:Pool|PoolClient=this.pool) {
-    const {rows}=await database.query(`SELECT q.*,trim_scale(bid)::text AS bid,trim_scale(ask)::text AS ask,
-      trim_scale(ask-bid)::text AS spread,trim_scale(reference_bid)::text AS reference_bid,trim_scale(reference_ask)::text AS reference_ask,
-      sequence::text AS sequence FROM (${quotes}) q`);
-    return rows.filter(verifiedQuote).map(q=>({quoteId:q.id,instrumentId:q.instrument_id,bid:q.bid,ask:q.ask,spread:q.spread,
-      referenceBid:q.reference_bid,referenceAsk:q.reference_ask,validUntil:q.valid_until,sourceAt:q.source_at,
-      provider:q.provider,providerSymbol:q.provider_symbol,sequence:q.sequence,priceOrigin:"test_fixture"}));
+    return executableStagingQuotes(database);
   }
 
   async valuation(account:string){

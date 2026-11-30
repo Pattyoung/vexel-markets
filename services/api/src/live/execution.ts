@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { ExecutionWriter, type ExecutionPersistence, type ExecutionRequest, type PreparedFill } from "../execution/writer";
 import { atoms, price, type Policy } from "../market/pricing";
+import { executableStagingQuotes,lockStagingPortfolio } from "./staging-quotes";
+import { reconcileLiveAccount } from "./reconcile";
 
 export type LiveOrder = ExecutionRequest & { requestKey:string; acceptedOfferId?:string };
 type Actor = { customerId:string; correlationId:string };
@@ -122,7 +124,7 @@ export class LiveExecution {
       JOIN vexel_live.charts c ON c.id=m.chart_id AND c.active_window @> clock_timestamp()
       WHERE a.account_id=$1 AND a.eligible`,[order.account]);
     if (!account) return reject("account_unavailable");
-    await client.query("SELECT id FROM vexel_live.instruments WHERE id=$1 FOR UPDATE",[order.instrument]);
+    const portfolio=await lockStagingPortfolio(client,order.account,order.instrument);
     const {rows:[authority]}=await client.query(`SELECT s.id AS spec_id,s.terms AS spec,e.id AS policy_id,e.terms AS execution,
       r.id AS risk_id,r.terms AS risk,t.id AS entitlement_id,t.terms AS entitlement
       FROM vexel_live.effective_trading_versions s
@@ -194,28 +196,34 @@ export class LiveExecution {
         || (spec.commissionPerLot!=="0" && !atoms(spec.commissionPerLot))) return;
       const lots=atoms(req.lots)!;
       if (lots<atoms(spec.minLots)! || lots>atoms(spec.maxLots)! || lots%atoms(spec.lotStep)!!==0n) return "risk_rejected";
+      if (portfolio.length>1 && !position) {
+        const {rows:[policies]}=await db.query(`SELECT count(*)::int AS supported FROM vexel_live.effective_trading_versions
+          WHERE instrument_id=ANY($1) AND kind='risk'
+          AND terms @> '{"portfolio":"same_currency_v1","lotLimitScope":"instrument","stagingLiquidation":"disabled"}'`,[portfolio]);
+        if (policies.supported!==portfolio.length) return "risk_rejected";
+      }
+      const marks=await executableStagingQuotes(db,portfolio);
+      const report=await reconcileLiveAccount(db,req.account,marks.map(mark=>mark.quoteId));
+      if (!report.reconciled || report.unrealizedPnl===null) return "risk_rejected";
       const {rows:[amounts]}=await db.query(`WITH existing AS (
         SELECT p.*,q.price AS open_price FROM vexel_live.positions p JOIN vexel_live.fills q
           ON q.position_id=p.position_id AND q.version=1 WHERE p.remaining<>0
       ), totals AS (
         SELECT coalesce(sum(margin) FILTER(WHERE account_id=$1),0) AS used,
-          coalesce(sum(abs(remaining)) FILTER(WHERE account_id=$1),0) AS account_lots,
-          coalesce(sum(abs(remaining)) FILTER(WHERE instrument_id=$2),0) AS gross_lots,
-          coalesce(sum((CASE WHEN remaining>0 THEN $11::numeric ELSE $12::numeric END-open_price)*remaining*$5::numeric)
-            FILTER(WHERE account_id=$1 AND instrument_id=$2),0) AS floating,
-          count(*) FILTER(WHERE account_id=$1 AND (instrument_id<>$2 OR specification_id<>$13)) AS unvalued
+          coalesce(sum(abs(remaining)) FILTER(WHERE account_id=$1 AND instrument_id=$2),0) AS account_lots,
+          coalesce(sum(abs(remaining)) FILTER(WHERE instrument_id=$2),0) AS gross_lots
         FROM existing
       ), selected AS (SELECT * FROM existing WHERE position_id=$3)
       SELECT trim_scale(CASE WHEN s.position_id IS NULL THEN round($4::numeric*$6::numeric,$7)
         ELSE round(abs(s.remaining + CASE WHEN s.remaining>0 THEN -$4::numeric ELSE $4::numeric END)*$6::numeric,$7) END)::text AS margin,
         trim_scale(coalesce(round(($8::numeric-s.open_price)*sign(s.remaining)*$4::numeric*$5::numeric,$7),0))::text AS pnl,
         trim_scale(round($4::numeric*$9::numeric,$7))::text AS fee,
-        (t.unvalued=0 AND round($4::numeric*$9::numeric,$7) <= $10::numeric+t.floating+
+        (round($4::numeric*$9::numeric,$7) <= $10::numeric+$13::numeric+
           CASE WHEN s.position_id IS NULL THEN -t.used-round($4::numeric*$6::numeric,$7)
             -($12::numeric-$11::numeric)*$4::numeric*$5::numeric ELSE 0 END
         ) AS funded, (t.account_lots+$4::numeric<=$14::numeric AND t.gross_lots+$4::numeric<=$15::numeric) AS exposure_available
       FROM totals t LEFT JOIN selected s ON true`,[req.account,req.instrument,req.positionId ?? null,req.lots,spec.contractSize,
-        risk.marginPerLot,account.precision,req.price,spec.commissionPerLot,account.balance,quote.bid,quote.ask,authority.spec_id,
+        risk.marginPerLot,account.precision,req.price,spec.commissionPerLot,account.balance,quote.bid,quote.ask,report.unrealizedPnl,
         risk.maxAccountLots,risk.maxGrossLots]);
       if (!amounts.funded || (!position && !amounts.exposure_available)) return "risk_rejected";
       return {contractVersion:authority.spec_id,policyVersion:authority.policy_id,entitlementVersion:authority.entitlement_id,

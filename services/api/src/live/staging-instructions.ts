@@ -1,3 +1,4 @@
+import { lockStagingPortfolio } from "./staging-quotes";
 import { createHash,randomUUID } from "node:crypto";
 import type { Pool,PoolClient } from "pg";
 import { triggerDecision,type InstructionKind,type TriggerTerms } from "../execution/triggers";
@@ -199,7 +200,7 @@ export class StagingInstructions {
         await this.record(client,row,actor,decision,{state,revision,terms},quote,order);
       };
       if (row.expired) return update("expired","expired",row.terms,row.quote_cursor);
-      await client.query("SELECT id FROM vexel_live.instruments WHERE id=$1 FOR UPDATE",[row.instrument_id]);
+      await lockStagingPortfolio(client,account,row.instrument_id);
       const {rows:[event]}=await client.query(`SELECT q.id,q.sequence,trim_scale(q.bid)::text AS bid,trim_scale(q.ask)::text AS ask
         FROM vexel_live.quotes q JOIN vexel_live.terminal_events e ON e.source_id=q.id AND e.kind='quote'
         WHERE q.instrument_id=$1 AND q.sequence>$2 ORDER BY q.sequence LIMIT 1`,[row.instrument_id,row.quote_cursor]);

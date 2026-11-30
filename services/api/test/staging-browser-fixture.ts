@@ -8,7 +8,7 @@ import { CustomerAuth } from "../src/live/customer-auth";
 import type { stagingTerminal as StagingTerminal } from "../src/live/staging-http";
 
 export {WebSocket};
-export async function browserStaging(connectionString:string,origin:string,source?:typeof StagingTerminal, portfolio=false,
+export async function browserStaging(connectionString:string,origin:string|string[],source?:typeof StagingTerminal, portfolio=false,
   fx?:{currency:string;primaryProfit:string;secondaryProfit:string;financingCutoff?:Date;functionalPosting?:boolean;exposures?:boolean;maxAgeMs?:number},
   riskOptions?:{reserve?:boolean;portfolioLiquidation?:boolean;currencyExposure?:boolean;tickContract?:boolean;closedPrimary?:boolean;
     tiered?:boolean;accountPortfolio?:boolean}){
@@ -68,7 +68,7 @@ export async function browserStaging(connectionString:string,origin:string,sourc
       [financeSubject]);
     await owner.query("INSERT INTO vexel_live.identities(id,issuer,subject,role) VALUES($1,'staging-test-staff',$1::uuid::text,'operations')",
       [operationsSubject]);
-    app=await stagingTerminal(runtime,auth,{database,id},[origin]);
+    app=await stagingTerminal(runtime,auth,{database,id},typeof origin==="string" ? [origin] : origin);
     app.server.listen(0,"127.0.0.1");await once(app.server,"listening");
     const port=(app.server.address() as {port:number}).port;
     const [compliance,author,reviewer,activator,account,instrument,chart,alternate]=Array.from({length:8},randomUUID);
@@ -153,7 +153,8 @@ export async function browserStaging(connectionString:string,origin:string,sourc
       (entity,effective_window,authorized_by,reason) VALUES('staging-fixture',tstzrange(now()-interval '1 minute',
         now()+interval '1 hour','[)'),$1,'fixture accounting period')`,[reviewer]);
     return {port,account,alternate,instrument,secondary,owner,close,financeToken,operationsToken,authorToken,reviewerToken,activatorToken,challenge:()=>token,
-      async fund(email:string){
+      async fund(email:string,ids={account,alternate}){
+        const {account,alternate}=ids;
         const {rows:[customer]}=await owner.query("SELECT identity_id FROM vexel_live.credentials WHERE email=$1 AND verified",[email]);
         await owner.query("INSERT INTO vexel_live.accounts(id,customer_id,legal_entity,currency) VALUES($1,$3,'staging-fixture',$4),($2,$3,'staging-fixture',$4)",
           [account,alternate,customer.identity_id,currency]);

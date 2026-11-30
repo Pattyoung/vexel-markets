@@ -11,7 +11,10 @@
     "dev:website": "pnpm --filter @vexel/website dev",
     "dev:portal": "pnpm --filter @vexel/client-portal dev",
     "dev:terminal": "pnpm --filter @vexel/trading-terminal dev",
-    "dev:admin": "pnpm --filter @vexel/admin-dashboard dev"
+    "dev:admin": "pnpm --filter @vexel/admin-dashboard dev",
+    "local:acceptance": "pnpm --filter @vexel/api build && pnpm --filter @vexel/api exec node test/run-integration.mjs --local",
+    "local:check": "pnpm --filter @vexel/api build && pnpm --filter @vexel/api exec node test/run-integration.mjs --local-check",
+    "test:e2e:local": "pnpm --filter @vexel/api build && pnpm --filter @vexel/api exec node test/run-integration.mjs --browser"
   },
   "devDependencies": {
     "@playwright/test": "^1.51.1",

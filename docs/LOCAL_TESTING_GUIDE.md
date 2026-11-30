@@ -1,0 +1,44 @@
+# Local testing guide
+
+Run from the repository root in an ordinary user terminal. Use Node.js 22.13 or later in the 22 line and pnpm 11.25.0. The launcher starts its own embedded PostgreSQL 18 on loopback. Docker, Redis, NATS, provider credentials, a wallet and an email relay are unnecessary for this setup.
+
+```powershell
+node --version
+pnpm --version
+pnpm install --frozen-lockfile
+pnpm local:acceptance
+```
+
+Wait for the browser URLs and credentials. The launcher builds the API, applies demo and staging migrations, provisions separate databases with a restricted staging runtime role, bootstraps fictional staff, starts both gateways and their in-process workers, and starts all four Next.js apps. It generates the environment in memory. Keep ports 3100–3103 and 3200 free. Use `localhost` consistently in browser tabs to share the demo cookie across ports.
+
+| Open | What you can test |
+| --- | --- |
+| [Website](http://localhost:3100) | Public content and site navigation |
+| [Demo registration](http://localhost:3100/registration) | Register your own fictional address such as `sam@example.test` with the printed demo invitation. Sign in at [demo login](http://localhost:3100/login). |
+| [Client portal](http://localhost:3101) | Create a virtual USD account in the demo. Try [virtual deposits](http://localhost:3101/deposits), [withdrawals](http://localhost:3101/withdrawals) and account history. |
+| [Demo terminal](http://localhost:3102) | Inspect the NestJS demo account and quote availability. The launcher supplies no demo replay source. |
+| [Staging terminal](http://localhost:3102/live) | Sign in as `taylor@example.test` or `jordan@example.test`, password `Vexel-local-fixture-22!`. Pick the eligible, funded USD account. Trade the explicit test quotes for STAGE-CFD and STAGE-METAL. |
+| [Operations](http://localhost:3103) | Demo staff views. Type `otp` in the launcher terminal to print the current verification code. Use `ops@example.test` and `Vexel-local-fixture-22!`. |
+| [Policy workspace](http://localhost:3103/staging-policy) | Paste a printed staff access token and select **Load policies**. Use separate author, reviewer, Finance and activator tokens to exercise approval separation. |
+
+The demo and staging identities, positions and balances are distinct. Staging pre-funds one USD account per fictional customer with 1,000 test units. Each customer has a second ineligible account. Discovery listings such as SPX have no executable test quote. Accounts and policies expire approximately one hour after startup. Fresh test quotes are republished while the stack runs. Use **0.1 lots** for an initial market-order exercise. Commission and margin are recorded by the backend. The test instruments and pricing options convey no commercial permission.
+
+To exercise staging registration, select **Register** on the terminal with another fictional address. Type `challenge` in the launcher to read the last captured local mail token, then select the verification action in the same browser. Newly registered staging identities can sign in. Use a seeded identity for trading because registration does not grant account eligibility or funds.
+
+From the launcher terminal, type `higher` or `lower` to issue changed test marks, `stale` to publish expired marks and stop refresh, or `quotes` to restore fresh baseline marks. Use those controls to exercise price movement, pending orders and protection. Type `quit` to stop the services and dispose of the database. Launch again for new fixtures. A browser reload keeps persisted records for the current run. No local registration or trading test writes to a production data store.
+
+## Automated verification
+
+```powershell
+pnpm exec playwright install chromium
+pnpm local:check
+pnpm build
+pnpm test
+pnpm --filter @vexel/api test
+pnpm --filter @vexel/api test:integration
+pnpm test:e2e:local
+```
+
+Run the browser suites with the interactive stack stopped so the test runner can own its ports. The database integration runner provisions its own database when `TEST_DATABASE_URL` is unset, including restart and cold-copy checks. The integrated Anvil scenario also needs the Anvil executable. Set `VEXEL_ANVIL_EXECUTABLE` to its absolute path before running the database suite. CI uses Foundry 1.7.1. The interactive launcher leaves native blockchain operations unconfigured. Use the disposable Anvil suite to test chain transfers and mandatory approval.
+
+On Windows, run PostgreSQL from a normal terminal if a restricted launcher reports `uv_os_get_passwd`. If a port is busy, stop the process that owns it before launching. You can set `PLAYWRIGHT_CHANNEL=msedge` in the process environment to use installed Microsoft Edge. See [Acceptance tests](PLATFORM_ACCEPTANCE_TESTS.md) and [Readiness report](PLATFORM_READINESS_REPORT.md) for evidence and gaps.

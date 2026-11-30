@@ -32,8 +32,9 @@ let stop;
 let start;
 let backup;
 let testExitCode = 1;
+const local = process.argv.includes("--local") || process.argv.includes("--local-check");
 try {
-  let url = process.env.TEST_DATABASE_URL;
+  let url = local ? undefined : process.env.TEST_DATABASE_URL;
   if (!url) {
     const { default: EmbeddedPostgres } = await import("embedded-postgres");
     // Use the pinned test package's platform-specific pg_ctl to shut down cleanly on Windows too.
@@ -67,18 +68,26 @@ try {
 
   const browser=process.argv.includes("--browser");
   const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"../../..");
-  const child = spawn(process.execPath, browser ? ["node_modules/@playwright/test/cli.js","test",
+  const safeEnvironment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    /^(path|pathext|systemroot|windir|comspec|temp|tmp|localappdata|appdata|userprofile|home|lang|playwright_channel|playwright_browsers_path)$/i.test(key)));
+  const child = spawn(process.execPath, local ? ["test/local-acceptance.cjs", ...(process.argv.includes("--local-check") ? ["--check"] : [])] :
+    browser ? ["node_modules/@playwright/test/cli.js","test",
     ...process.argv.slice(process.argv.indexOf("--browser")+1)] :
     ["node_modules/jest/bin/jest.js", "--runInBand", "--config", "jest.config.cjs", "--testMatch", "**/*.integration.ts"], {
     cwd:browser ? root : undefined,
-    env: { ...process.env, DATABASE_URL: url, STAGING_E2E_DATABASE_URL:url, TRADING_MODE: "demo", DEMO_INVITATION_CODE: randomBytes(32).toString("hex") },
-    stdio: "inherit",
+    env: { ...(local ? safeEnvironment : process.env), DATABASE_URL: url, STAGING_E2E_DATABASE_URL:url, TRADING_MODE: "demo", DEMO_INVITATION_CODE: randomBytes(32).toString("hex") },
+    stdio: local ? ["inherit","inherit","inherit","ipc"] : "inherit",
   });
+  function stopLocal() { if (child.connected) child.send("stop"); }
+  if (local) {
+    process.on("SIGINT", stopLocal);
+    process.on("SIGTERM", stopLocal);
+  }
   testExitCode = await new Promise((resolve, reject) => {
     child.once("error", reject);
     child.once("exit", code => resolve(code ?? 1));
   });
-  if (!browser && testExitCode === 0 && start && stop) {
+  if (!local && !browser && testExitCode === 0 && start && stop) {
     const state = async () => {
       const client = new Client({ connectionString: url, connectionTimeoutMillis: 3000 });
       try {

@@ -1,5 +1,7 @@
 # Integrated local demo
 
+Use the [local acceptance guide](LOCAL_TESTING_GUIDE.md) to start all four apps with disposable PostgreSQL. This page describes the demo namespace. Use the separate `/live` terminal in the acceptance environment for governed test executions, positions and accounting. The two environments have distinct identities and balances.
+
 The four app entry points use the NestJS API for the supported demo workflows. Run PostgreSQL migration and staff setup from the [backend guide](DEMO_BACKEND.md), then start the API and the four apps using the [repository commands](../README.md). Use localhost consistently for all browser URLs. The apps share the host-only customer session cookie across ports. The staff session uses a separate cookie. These local host and session boundaries require a separate security review before deployment. Set DEMO_API_URL in the frontend server process only if the local API base differs from http://127.0.0.1:3200/v1.
 
 1. Register a fictional .test identity on the website with the demo invitation. Sign in and open the client portal. Create an account, post a virtual deposit or withdrawal, and verify committed balance and history. Same-owner transfers use the destination account ID.

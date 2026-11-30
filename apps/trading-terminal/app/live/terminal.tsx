@@ -11,13 +11,17 @@ type Instrument={id:string;symbol:string;asset_class:string;reference?:Price|nul
   specification?:{contractSize?:string;minLots?:string;maxLots?:string;lotStep?:string;profitCurrency?:string;commissionPerLot?:string;
     financing?:string;tick?:string;sessionFrom?:string;sessionTo?:string}};
 type Position={position_id:string;instrument_id:string;remaining:string;margin:string};
+type Conversion={sourceAmount:string;sourceCurrency:string;amount:string;currency:string;
+  legs:{base:string;quote:string;side:"bid"|"ask";rate:string;inverse:boolean}[]};
 type Valuation={actualBalance:string;equity:string|null;usedMargin:string;freeMargin:string|null;unrealizedPnl:string|null;marginLevel:string|null;
-  positions:{positionId:string;pnl:string|null;status:string}[];lastValid?:{recordedAt:string;equity:string};risk?:{status:string}|null;
+  positions:{positionId:string;pnl:string|null;status:string;originalPnl?:string;profitCurrency?:string;conversion?:Conversion}[];
+  lastValid?:{recordedAt:string;equity:string};risk?:{status:string}|null;
   lastLiquidation?:{outcome:{status:string;lots:string};recordedAt:string}|null};
 type Order={id:string;decision:string;reason:string};
 type Offer={id:string;price:string;decision:string|null;expires_at:string;quote_id:string};
 type Transaction={event_id:string;kind:string;amount:string;currency:string};
-type History={position_id:string;price:string;delta:string;pnl:string;executed_at:string};
+type History={position_id:string;price:string;delta:string;pnl:string;commission:string;executed_at:string;
+  fx_evidence?:{pnl:Conversion;commission:Conversion}};
 type Instruction={id:string;kind:string;side:string;instrument_id:string;position_id:string|null;state:string;revision:number;
   terms:Record<string,string>;last_decision:string};
 type Snapshot={type:string;environment:"live"|"staging_test";accountId?:string;sequence?:string;accounts:Account[];
@@ -25,6 +29,11 @@ type Snapshot={type:string;environment:"live"|"staging_test";accountId?:string;s
   history?:History[];instructions?:Instruction[]};
 
 const categories:Record<string,string>={forex:"Forex",metals:"Metals",energies:"Energies",indices:"Indices",stocks:"Stock CFDs",crypto:"Cryptocurrency CFDs"};
+
+function conversionText(evidence:Conversion){
+  const rates=evidence.legs.map(leg=>`${leg.base}/${leg.quote} ${leg.side} ${leg.rate}`);
+  return `${evidence.sourceAmount} ${evidence.sourceCurrency} → ${evidence.amount} ${evidence.currency}${rates.length ? " · "+rates.join(" · ") : ""}`;
+}
 
 async function liveRequest<T>(path:string,access?:string,body?:Record<string,string>,key?:string):Promise<T>{
   const response=await fetch("/v1/live/"+path,{cache:"no-store",method:body ? "POST" : "GET",
@@ -269,12 +278,15 @@ export function LiveTerminal(){
       <section className="panel space-y-3 p-4">
         <h2>Open positions</h2>
         {!detail?.positions?.length && <p>No open positions are available.</p>}
-        {detail?.positions?.map(position=><div key={position.position_id}>
+        {detail?.positions?.map(position=>{
+          const mark=valuation?.positions.find(row=>row.positionId===position.position_id);
+          return <div key={position.position_id}>
           {instruments.find(row=>row.id===position.instrument_id)?.symbol ?? position.instrument_id} · {position.remaining} lots · Margin {position.margin}
-          {" · "}P&L {valuation?.positions.find(row=>row.positionId===position.position_id)?.pnl ?? "Unavailable"}
+          {" · "}P&L {mark?.conversion ? conversionText(mark.conversion) : mark?.pnl ?? "Unavailable"}
+          {mark?.status==="fx_unavailable" && <p>FX unavailable · Original P&L {mark.originalPnl} {mark.profitCurrency}</p>}
           {staging && <button className="action" onClick={()=>{setClosing(position);setLots(position.remaining.replace(/^-/,""));setPinned(undefined);}}>Close position</button>}
           {staging && <button className="action" onClick={()=>setProtection(position)}>Position protection</button>}
-        </div>)}
+        </div>;})}
         {closing && <form onSubmit={event=>{
           event.preventDefault();
           const mark=instruments.find(row=>row.id===closing.instrument_id)?.testQuote;
@@ -321,7 +333,10 @@ export function LiveTerminal(){
             </>}</div>)}
         </section>
         <section className="panel p-4"><h2>Orders</h2>{detail?.orders?.map(order=><p key={order.id}>{order.decision} · {order.reason.replaceAll("_"," ")}</p>)}</section>
-        <section className="panel p-4"><h2>Execution history</h2>{detail?.history?.map(fill=><p key={fill.position_id+fill.executed_at}>{fill.delta} lots at {fill.price} · P&L {fill.pnl}</p>)}</section>
+        <section className="panel p-4"><h2>Execution history</h2>{detail?.history?.map(fill=><div key={fill.position_id+fill.executed_at}>
+          <p>{fill.delta} lots at {fill.price} · P&L {fill.fx_evidence ? conversionText(fill.fx_evidence.pnl) : fill.pnl}</p>
+          {fill.fx_evidence && <p>Commission {conversionText(fill.fx_evidence.commission)}</p>}
+        </div>)}</section>
         <section className="panel p-4"><h2>Account transactions</h2>{detail?.transactions?.map(item=><p key={item.event_id+item.kind}>{item.kind} · {item.amount} {item.currency}</p>)}</section>
       </div>
     </>}

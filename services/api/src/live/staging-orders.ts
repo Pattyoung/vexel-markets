@@ -55,6 +55,26 @@ export class StagingOrders {
     return executableStagingQuotes(database);
   }
 
+  async fxStatus(){
+    const {rows:[status]}=await this.pool.query(`SELECT
+      (SELECT coalesce(jsonb_agg(a),'[]') FROM (
+        SELECT f.id,f.base,f.quote,f.provider,f.provider_symbol,f.source_at,f.received_at,f.provenance,
+          f.bid::text,f.ask::text,f.sequence::text,f.entitlement_id,
+          t.id IS NOT NULL AS entitlement_effective,
+          extract(epoch FROM statement_timestamp()-f.source_at)*1000 AS age_ms
+        FROM vexel_live.fx_observations f LEFT JOIN vexel_live.effective_trading_versions t ON t.id=f.entitlement_id
+        ORDER BY f.received_at DESC LIMIT 50) a) AS observations,
+      (SELECT coalesce(jsonb_agg(a),'[]') FROM (
+        SELECT id,executed_at,fx_evidence FROM vexel_live.fills WHERE fx_at IS NOT NULL
+        ORDER BY executed_at DESC LIMIT 30) a) AS conversions,
+      (SELECT coalesce(jsonb_agg(a),'[]') FROM (
+        SELECT id,account_id,reason,created_at FROM vexel_live.orders WHERE reason='fx_conversion_unavailable'
+        ORDER BY created_at DESC LIMIT 50) a) AS rejected,
+      (SELECT coalesce(jsonb_agg(a),'[]') FROM (
+        SELECT * FROM vexel_live.reconciliation_open_exceptions WHERE kind LIKE 'fx_%' LIMIT 50) a) AS exceptions`);
+    return status;
+  }
+
   async valuation(account:string){
     const client=await this.pool.connect();
     try {
@@ -157,13 +177,17 @@ export class StagingOrders {
       JOIN vexel_live.account_books b ON b.account_id=a.account_id
       JOIN vexel_live.charts c ON c.id=b.chart_id AND c.active_window @> clock_timestamp()
       WHERE q.instrument_id=$2`,[account,instrument]);
-    if (!row || !verifiedQuote(row) || row.spec.method!=="linear" || row.spec.profitCurrency!==row.currency ||
-      !atoms(row.risk.marginPerLot) || (row.spec.commissionPerLot!=="0" && !atoms(row.spec.commissionPerLot))) return {status:"unavailable"};
+    if (!row || !verifiedQuote(row) || row.spec.method!=="linear" ||
+      (!row.spec.fx && row.spec.profitCurrency!==row.currency) || !atoms(row.risk.marginPerLot)) return {status:"unavailable"};
     const [min,max,step]=[row.spec.minLots,row.spec.maxLots,row.spec.lotStep].map(atoms);
     if (!min || !max || !step || quantity<min || quantity>max || quantity%step) return {status:"invalid_volume"};
-    const {rows:[estimate]}=await this.pool.query(`SELECT trim_scale(round($1::numeric*$2::numeric,$4))::text AS margin,
-      trim_scale(round($1::numeric*$3::numeric,$4))::text AS commission`,
-    [lots,row.risk.marginPerLot,row.spec.commissionPerLot,row.precision]);
+    const {rows:[estimate]}=await this.pool.query(`WITH fee AS (
+      SELECT vexel_live.original_commission($3,$1::numeric,$8::numeric) AS original
+    ) SELECT trim_scale(round($1::numeric*$2::numeric,$4))::text AS margin,
+      CASE WHEN $3::jsonb ? 'fx' THEN (abs((vexel_live.convert_fx($5,-original,$6,$7,$4,statement_timestamp())->>'amount')::numeric))::text
+        ELSE trim_scale(round(original,$4))::text END AS commission FROM fee`,
+    [lots,row.risk.marginPerLot,row.spec,row.precision,row.spread_version_id,row.spec.commission?.currency ?? row.currency,row.currency,row.ask]);
+    if (estimate.commission===null) return {status:"unavailable"};
     return {status:"estimated",...estimate,currency:row.currency};
   }
 

@@ -9,6 +9,7 @@ export type LiveOrder = ExecutionRequest & { requestKey:string; acceptedOfferId?
 type Actor = { customerId:string; correlationId:string };
 type Authenticate = (credential:string)=>Promise<Actor|undefined>;
 type Filled = { status:"filled"; orderId:string; executionId:string; positionId:string; price:string };
+type FillFx = { fxAt?:string; fxEvidence?:Record<string,unknown> };
 
 const storage:ExecutionPersistence<Filled>={
   async position(client,request){
@@ -19,11 +20,12 @@ const storage:ExecutionPersistence<Filled>={
   },
   async commit(client,fill:PreparedFill,executionId,orderId,actor,correlation){
     const {plan,positionId,version,delta,remaining,request}=fill;
+    const {fxAt,fxEvidence}=plan as typeof plan & FillFx;
     await client.query(`INSERT INTO vexel_live.fills(id,order_id,position_id,version,specification_id,entitlement_id,
-      execution_policy_id,risk_policy_id,price,delta,remaining,margin,pnl,commission)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,[executionId,orderId,positionId,version,
+      execution_policy_id,risk_policy_id,price,delta,remaining,margin,pnl,commission,fx_at,fx_evidence)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,[executionId,orderId,positionId,version,
       plan.contractVersion,plan.entitlementVersion,plan.policyVersion,plan.riskVersion,request.price,delta,remaining,
-      plan.remainingMargin,plan.realizedPnl,plan.commissionAmount]);
+      plan.remainingMargin,plan.realizedPnl,plan.commissionAmount,fxAt ?? null,fxEvidence ?? null]);
     await client.query("INSERT INTO vexel_live.allocations VALUES($1,$2,-$2::numeric)",[executionId,delta]);
     await client.query(`INSERT INTO vexel_live.journals(account_id,chart_id,entity,currency,event_id,kind,book,debit,credit,amount)
       SELECT b.account_id,b.chart_id,b.entity,b.currency,$2,j.kind,j.book,j.debit,j.credit,j.amount
@@ -190,22 +192,30 @@ export class LiveExecution {
       return {status:"requote",orderId,offer:{id,quoteId:quote.id,price:executablePrice}};
     }
     const writer=new ExecutionWriter(undefined,{evaluate:async(db,req,position)=>{
+      const governedFx=spec.fx!==undefined;
+      const feeCurrency=spec.commission?.currency ?? account.currency;
       if (execution.model!=="instant" || execution.exactPrice!==true || execution.rounding!=="half_away_from_zero"
-        || spec.method!=="linear" || spec.profitCurrency!==account.currency || spec.financing!=="none"
+        || spec.method!=="linear" || spec.financing!=="none"
+        || (!governedFx && (spec.profitCurrency!==account.currency || spec.commission!==undefined))
+        || (governedFx && (![spec.profitCurrency,feeCurrency].every(value=>typeof value==="string" && /^[A-Z]{3}$/.test(value))))
         || ![spec.contractSize,spec.minLots,spec.maxLots,spec.lotStep,risk.marginPerLot,risk.maxAccountLots,risk.maxGrossLots].every(atoms)
-        || (spec.commissionPerLot!=="0" && !atoms(spec.commissionPerLot))) return;
+        || (!spec.commission && spec.commissionPerLot!=="0" && !atoms(spec.commissionPerLot))) return;
       const lots=atoms(req.lots)!;
       if (lots<atoms(spec.minLots)! || lots>atoms(spec.maxLots)! || lots%atoms(spec.lotStep)!!==0n) return "risk_rejected";
       if (portfolio.length>1 && !position) {
         const {rows:[policies]}=await db.query(`SELECT count(*)::int AS supported FROM vexel_live.effective_trading_versions
           WHERE instrument_id=ANY($1) AND kind='risk'
-          AND terms @> '{"portfolio":"same_currency_v1","lotLimitScope":"instrument","stagingLiquidation":"disabled"}'`,[portfolio]);
+          AND terms->>'portfolio' IN ('same_currency_v1','fx_v1')
+          AND terms @> '{"lotLimitScope":"instrument","stagingLiquidation":"disabled"}'`,[portfolio]);
         if (policies.supported!==portfolio.length) return "risk_rejected";
       }
+      await db.query("SELECT pg_advisory_xact_lock_shared(84261,13)");
       const marks=await executableStagingQuotes(db,portfolio);
       const report=await reconcileLiveAccount(db,req.account,marks.map(mark=>mark.quoteId));
+      if (report.exceptions.some((exception:{kind:string})=>exception.kind==="fx_valuation_unavailable")) return "fx_conversion_unavailable";
       if (!report.reconciled || report.unrealizedPnl===null) return "risk_rejected";
-      const {rows:[amounts]}=await db.query(`WITH existing AS (
+      if (governedFx && risk.portfolio!=="fx_v1") return "risk_rejected";
+      const {rows:[amounts]}=await db.query(`WITH checked AS MATERIALIZED (SELECT clock_timestamp() AS cutoff), existing AS (
         SELECT p.*,q.price AS open_price FROM vexel_live.positions p JOIN vexel_live.fills q
           ON q.position_id=p.position_id AND q.version=1 WHERE p.remaining<>0
       ), totals AS (
@@ -213,21 +223,39 @@ export class LiveExecution {
           coalesce(sum(abs(remaining)) FILTER(WHERE account_id=$1 AND instrument_id=$2),0) AS account_lots,
           coalesce(sum(abs(remaining)) FILTER(WHERE instrument_id=$2),0) AS gross_lots
         FROM existing
-      ), selected AS (SELECT * FROM existing WHERE position_id=$3)
+      ), selected AS (SELECT * FROM existing WHERE position_id=$3), original AS (
+        SELECT coalesce(($8::numeric-s.open_price)*sign(s.remaining)*$4::numeric*$5::numeric,0) AS pnl,
+          vexel_live.original_commission($9,$4::numeric,$8::numeric) AS fee,
+          -($12::numeric-$11::numeric)*$4::numeric*$5::numeric AS spread,cutoff
+        FROM checked LEFT JOIN selected s ON true
+      ), converted AS (
+        SELECT CASE WHEN $19 THEN vexel_live.convert_fx($16,pnl,$17,$20,$7,cutoff) END AS pnl_fx,
+          CASE WHEN $19 THEN vexel_live.convert_fx($16,-fee,$18,$20,$7,cutoff) END AS fee_fx,
+          CASE WHEN $19 AND $3::uuid IS NULL THEN vexel_live.convert_fx($16,spread,$17,$20,$7,cutoff) END AS spread_fx,
+          pnl,fee,spread,cutoff FROM original
+      ), settled AS (
+        SELECT CASE WHEN $19 THEN (pnl_fx->>'amount')::numeric ELSE round(pnl,$7) END AS pnl,
+          CASE WHEN $19 THEN abs((fee_fx->>'amount')::numeric) ELSE round(fee,$7) END AS fee,
+          CASE WHEN $19 THEN (spread_fx->>'amount')::numeric ELSE spread END AS spread,
+          cutoff,pnl_fx,fee_fx FROM converted
+      )
       SELECT trim_scale(CASE WHEN s.position_id IS NULL THEN round($4::numeric*$6::numeric,$7)
         ELSE round(abs(s.remaining + CASE WHEN s.remaining>0 THEN -$4::numeric ELSE $4::numeric END)*$6::numeric,$7) END)::text AS margin,
-        trim_scale(coalesce(round(($8::numeric-s.open_price)*sign(s.remaining)*$4::numeric*$5::numeric,$7),0))::text AS pnl,
-        trim_scale(round($4::numeric*$9::numeric,$7))::text AS fee,
-        (round($4::numeric*$9::numeric,$7) <= $10::numeric+$13::numeric+
+        trim_scale(x.pnl)::text AS pnl,trim_scale(x.fee)::text AS fee,
+        x.cutoff::text AS "fxAt",jsonb_build_object('pnl',x.pnl_fx,'commission',x.fee_fx) AS "fxEvidence",
+        (x.pnl IS NOT NULL AND x.fee IS NOT NULL AND (s.position_id IS NOT NULL OR x.spread IS NOT NULL)) AS fx_available,
+        (x.pnl IS NOT NULL AND x.fee <= $10::numeric+$13::numeric+
           CASE WHEN s.position_id IS NULL THEN -t.used-round($4::numeric*$6::numeric,$7)
-            -($12::numeric-$11::numeric)*$4::numeric*$5::numeric ELSE 0 END
+            +x.spread ELSE 0 END
         ) AS funded, (t.account_lots+$4::numeric<=$14::numeric AND t.gross_lots+$4::numeric<=$15::numeric) AS exposure_available
-      FROM totals t LEFT JOIN selected s ON true`,[req.account,req.instrument,req.positionId ?? null,req.lots,spec.contractSize,
-        risk.marginPerLot,account.precision,req.price,spec.commissionPerLot,account.balance,quote.bid,quote.ask,report.unrealizedPnl,
-        risk.maxAccountLots,risk.maxGrossLots]);
+      FROM totals t CROSS JOIN settled x LEFT JOIN selected s ON true`,[req.account,req.instrument,req.positionId ?? null,req.lots,spec.contractSize,
+        risk.marginPerLot,account.precision,req.price,spec,account.balance,quote.bid,quote.ask,report.unrealizedPnl,
+        risk.maxAccountLots,risk.maxGrossLots,authority.spec_id,spec.profitCurrency,feeCurrency,governedFx,account.currency]);
+      if (governedFx && !amounts.fx_available) return "fx_conversion_unavailable";
       if (!amounts.funded || (!position && !amounts.exposure_available)) return "risk_rejected";
       return {contractVersion:authority.spec_id,policyVersion:authority.policy_id,entitlementVersion:authority.entitlement_id,
-        riskVersion:authority.risk_id,remainingMargin:amounts.margin,realizedPnl:amounts.pnl,commissionAmount:amounts.fee};
+        riskVersion:authority.risk_id,remainingMargin:amounts.margin,realizedPnl:amounts.pnl,commissionAmount:amounts.fee,
+        ...(governedFx ? {fxAt:amounts.fxAt,fxEvidence:amounts.fxEvidence} : {})};
     }});
     const prepared=await writer.prepare(client,order,executablePrice,storage);
     if (typeof prepared==="string") {

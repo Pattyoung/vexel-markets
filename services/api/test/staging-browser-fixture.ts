@@ -8,7 +8,7 @@ import { CustomerAuth } from "../src/live/customer-auth";
 import type { stagingTerminal as StagingTerminal } from "../src/live/staging-http";
 
 export {WebSocket};
-export async function browserStaging(connectionString:string,origin:string,source?:typeof StagingTerminal, portfolio=false){
+export async function browserStaging(connectionString:string,origin:string,source?:typeof StagingTerminal, portfolio=false, fx?:{currency:string;primaryProfit:string;secondaryProfit:string}){
   const load=createRequire(__filename);
   load("reflect-metadata");
   const stagingTerminal=source ?? (load("../dist/live/staging-http") as {stagingTerminal:typeof StagingTerminal}).stagingTerminal;
@@ -57,11 +57,8 @@ export async function browserStaging(connectionString:string,origin:string,sourc
       await owner.query("INSERT INTO vexel_live.identities(id,issuer,subject,role) VALUES($1,'fixture',$2,$3)",
         [actor,actor,["compliance_reviewer","policy_author","policy_reviewer","policy_activator"][index]]);
     }
-    async function registerInstrument(id:string,symbol:string,assetClass:string){
-      await owner.query("INSERT INTO vexel_live.instruments VALUES($1,$2,$3)",[id,symbol,assetClass]);
-      const band={provider:"staging-fixture",feed:"test-only",providerSymbol:symbol,
-        sessionFrom:new Date(Date.now()-60000).toISOString(),sessionTo:new Date(Date.now()+3600000).toISOString()};
-      async function approve(kind:string,terms:object){
+    const currency=fx?.currency ?? "USD";
+    async function approve(id:string,kind:string,terms:object){
         const version=randomUUID();
         await owner.query(`INSERT INTO vexel_live.trading_versions(id,instrument_id,kind,terms,effective_window,proposed_by)
           VALUES($1,$2,$3,$4,tstzrange(now()-interval '1 minute',now()+interval '1 hour','[)'),$5)`,
@@ -70,16 +67,22 @@ export async function browserStaging(connectionString:string,origin:string,sourc
         await owner.query("INSERT INTO vexel_live.trading_version_activations(version_id,activated_by) VALUES($1,$2)",[version,activator]);
         return version;
       }
-      const entitlement=await approve("test_entitlement",{...band,purpose:"execution_fixture"});
-      const spec=await approve("specification",{...band,method:"linear",contractSize:"100",minLots:"0.1",maxLots:"5",lotStep:"0.1",
-        commissionPerLot:"2",financing:"none",profitCurrency:"USD",
+    async function registerInstrument(id:string,symbol:string,assetClass:string,profitCurrency=currency){
+      await owner.query("INSERT INTO vexel_live.instruments VALUES($1,$2,$3)",[id,symbol,assetClass]);
+      const band={provider:"staging-fixture",feed:"test-only",providerSymbol:symbol,
+        sessionFrom:new Date(Date.now()-60000).toISOString(),sessionTo:new Date(Date.now()+3600000).toISOString()};
+      const entitlement=await approve(id,"test_entitlement",{...band,purpose:"execution_fixture"});
+      const spec=await approve(id,"specification",{...band,method:"linear",contractSize:"100",minLots:"0.1",maxLots:"5",lotStep:"0.1",
+        commissionPerLot:"2",financing:"none",profitCurrency,
+        ...(fx ? {baseCurrency:"GBP",quoteCurrency:"EUR",commission:{method:"per_lot",amount:"2",currency:"EUR"},
+          fx:{selection:"direct_then_ordered_bridge",side:"signed_liquidation",providers:["staging-fixture"],bridges:["EUR"],maxAgeMs:30000}} : {}),
         pricing:{tick:"0.01",spreadTicks:2,maxSpreadTicks:5,maxAgeMs:180000,futureSkewMs:0,maxMoveBps:500,recoveryTicks:2}});
-      await approve("execution",{model:"instant",exactPrice:true,rounding:"half_away_from_zero",requote:true,requoteMs:45000,
+      await approve(id,"execution",{model:"instant",exactPrice:true,rounding:"half_away_from_zero",requote:true,requoteMs:45000,
         automation:"executable_side_v1",automationMaxAdverse:"0.1",protectionGap:"current_only"});
-      await approve("risk",{marginPerLot:"100",maxAccountLots:"5",maxGrossLots:"5",
+      await approve(id,"risk",{marginPerLot:"100",maxAccountLots:"5",maxGrossLots:"5",
         automation:"liquidation_v1",unavailableValuation:"hold",marginCallPercent:"1000",stopOutPercent:"800",
         stagingLiquidation:portfolio ? "disabled" : "enabled",
-        ...(portfolio ? {portfolio:"same_currency_v1",lotLimitScope:"instrument"} : {}),negativeEquity:"hold",liquidationPriority:"highest_margin",liquidationLots:"full"});
+        ...(portfolio ? {portfolio:fx ? "fx_v1" : "same_currency_v1",lotLimitScope:"instrument"} : {}),negativeEquity:"hold",liquidationPriority:"highest_margin",liquidationLots:"full"});
       let sequence=0;
       async function quote(bid:string,ask:string,expired=false){
         const quoteId=randomUUID();
@@ -93,27 +96,40 @@ export async function browserStaging(connectionString:string,origin:string,sourc
       }
       return quote;
     }
-    const quote=await registerInstrument(instrument,"STAGE-CFD","forex");
+    const quote=await registerInstrument(instrument,"STAGE-CFD","forex",fx?.primaryProfit);
     const secondaryId=portfolio ? randomUUID() : undefined;
-    const secondary=secondaryId ? {instrument:secondaryId,quote:await registerInstrument(secondaryId,"STAGE-METAL","metals")} : undefined;
+    const secondary=secondaryId ? {instrument:secondaryId,quote:await registerInstrument(secondaryId,"STAGE-METAL","metals",fx?.secondaryProfit)} : undefined;
     await owner.query(`INSERT INTO vexel_live.charts(id,entity,currency,precision,active_window,approved_by,evidence_reference)
-      VALUES($1,'staging-fixture','USD',2,tstzrange(now()-interval '1 minute',now()+interval '1 hour','[)'),$2,'staging only')`,[chart,reviewer]);
+      VALUES($1,'staging-fixture',$3,2,tstzrange(now()-interval '1 minute',now()+interval '1 hour','[)'),$2,'staging only')`,[chart,reviewer,currency]);
     await owner.query(`INSERT INTO vexel_live.chart_accounts(chart_id,purpose,code,book)
       SELECT $1,purpose,purpose,book FROM (VALUES ('customer_liability','customer'),('cash_control','customer'),
         ('dealing','broker'),('commission','broker'),('broker_control','broker')) c(purpose,book)`,[chart]);
     return {port,account,alternate,instrument,secondary,owner,close,challenge:()=>token,
       async fund(email:string){
         const {rows:[customer]}=await owner.query("SELECT identity_id FROM vexel_live.credentials WHERE email=$1 AND verified",[email]);
-        await owner.query("INSERT INTO vexel_live.accounts(id,customer_id,legal_entity,currency) VALUES($1,$3,'staging-fixture','USD'),($2,$3,'staging-fixture','USD')",
-          [account,alternate,customer.identity_id]);
+        await owner.query("INSERT INTO vexel_live.accounts(id,customer_id,legal_entity,currency) VALUES($1,$3,'staging-fixture',$4),($2,$3,'staging-fixture',$4)",
+          [account,alternate,customer.identity_id,currency]);
         await owner.query(`INSERT INTO vexel_live.account_eligibility(id,account_id,reviewer_id,decision,evidence_reference,valid_until)
           VALUES($1,$2,$3,'approved','test-only eligibility',now()+interval '1 hour')`,[randomUUID(),account,compliance]);
-        await owner.query("INSERT INTO vexel_live.account_books VALUES($1,$2,'staging-fixture','USD')",[account,chart]);
+        await owner.query("INSERT INTO vexel_live.account_books VALUES($1,$2,'staging-fixture',$3)",[account,chart,currency]);
         const seed=randomUUID();
         await owner.query("INSERT INTO vexel_live.test_opening_evidence VALUES($1,$2,1000)",[seed,account]);
         await owner.query(`INSERT INTO vexel_live.journals(account_id,chart_id,entity,currency,event_id,kind,book,debit,credit,amount)
-          VALUES($1,$2,'staging-fixture','USD',$3,'test_seed','customer','cash_control','customer_liability',1000)`,[account,chart,seed]);
+          VALUES($1,$2,'staging-fixture',$4,$3,'test_seed','customer','cash_control','customer_liability',1000)`,[account,chart,seed,currency]);
       },
-      quote};
+      quote,
+      async fxPair(base:string,quoteCurrency:string,bid:string,ask:string,expired=false){
+        const instrument=randomUUID(),providerSymbol=base+"/"+quoteCurrency;
+        await owner.query("INSERT INTO vexel_live.instruments VALUES($1,$2,'forex')",[instrument,providerSymbol]);
+        const entitlement=await approve(instrument,"test_entitlement",{purpose:"execution_fixture",accountingFx:true,
+          provider:"staging-fixture",providerSymbol,baseCurrency:base,quoteCurrency});
+        const observation=randomUUID();
+        await owner.query(`INSERT INTO vexel_live.fx_observations
+          (id,entitlement_id,provider,provider_symbol,observation_id,base,quote,bid,ask,source_at,provenance)
+          VALUES($1,$2,'staging-fixture',$3,$1::uuid::text,$4,$5,$6,$7,
+            clock_timestamp()-CASE WHEN $8 THEN interval '45 seconds' ELSE interval '0 seconds' END,'test_fixture')`,
+        [observation,entitlement,providerSymbol,base,quoteCurrency,bid,ask,expired]);
+        return {observation,entitlement};
+      }};
   } catch(error) {await close();throw error;}
 }

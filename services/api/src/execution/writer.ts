@@ -44,7 +44,7 @@ export interface ApprovedPlan {
 // including any locks needed for limits shared across accounts.
 export interface ExecutionPolicy {
   evaluate(client: PoolClient, request: Readonly<ExecutionRequest>, position: Readonly<Position> | undefined):
-    Promise<ApprovedPlan | "risk_rejected" | undefined>;
+    Promise<ApprovedPlan | "risk_rejected" | "fx_conversion_unavailable" | undefined>;
 }
 
 export interface PreparedFill {

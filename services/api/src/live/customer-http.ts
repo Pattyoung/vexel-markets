@@ -85,6 +85,11 @@ export class LiveCustomerApi {
         await this.auth.accessEvent(actor,"staging_automation_inspected",correlation);
         reply(response,200,await this.staging.instructions.status());return true;
       }
+      if (path==="/v1/live/operations/staging-fx" && request.method==="GET" && this.staging) {
+        if (actor.role!=="operations") {reply(response,403,{status:"forbidden"});return true;}
+        await this.auth.accessEvent(actor,"staging_fx_inspected",correlation);
+        reply(response,200,await this.staging.fxStatus());return true;
+      }
       const [,controlled,action]=path.match(/^\/v1\/live\/operations\/reference\/([^/]+)\/(suspend|resume)$/) ?? [];
       if (controlled && request.method==="POST") {
         if (actor.role!=="operations") {reply(response,403,{status:"forbidden"});return true;}
@@ -180,7 +185,7 @@ export class LiveCustomerApi {
       if (request.method!=="GET") { reply(response,405,{status:"method_not_allowed"});return true; }
       const statements:Record<string,string>={
         positions:"SELECT position_id,instrument_id,trim_scale(remaining)::text AS remaining,margin::text FROM vexel_live.positions WHERE account_id=$1 AND remaining<>0 LIMIT 100",
-        history:`SELECT f.position_id,o.instrument_id,f.price::text,f.delta::text,f.pnl::text,f.commission::text,f.executed_at
+        history:`SELECT f.position_id,o.instrument_id,f.price::text,f.delta::text,f.pnl::text,f.commission::text,f.fx_evidence,f.executed_at
           FROM vexel_live.fills f JOIN vexel_live.orders o ON o.id=f.order_id WHERE o.account_id=$1 ORDER BY f.executed_at DESC LIMIT 100`,
         orders:`SELECT id,instrument_id,decision,reason,created_at FROM vexel_live.orders WHERE account_id=$1 ORDER BY created_at DESC LIMIT 100`,
         transactions:`SELECT event_id,kind,amount::text,currency,created_at FROM vexel_live.journals
@@ -246,7 +251,7 @@ export class LiveCustomerApi {
           (SELECT coalesce(jsonb_agg(x),'[]') FROM (SELECT event_id,kind,amount::text,currency,created_at FROM vexel_live.journals
             WHERE account_id=$1 AND book='customer' ORDER BY id DESC LIMIT 100) x) AS transactions,
           (SELECT coalesce(jsonb_agg(x),'[]') FROM (SELECT f.position_id,o.instrument_id,f.price::text,f.delta::text,
-            f.pnl::text,f.commission::text,f.executed_at FROM vexel_live.fills f JOIN vexel_live.orders o ON o.id=f.order_id
+            f.pnl::text,f.commission::text,f.fx_evidence,f.executed_at FROM vexel_live.fills f JOIN vexel_live.orders o ON o.id=f.order_id
             WHERE o.account_id=$1 ORDER BY f.executed_at DESC LIMIT 100) x) AS history,
           (SELECT coalesce(max(sequence),0)::text FROM vexel_live.terminal_events WHERE account_id=$1 OR kind='quote') AS sequence`,[accountId])).rows[0] : {};
         const snapshots=JSON.stringify({type:"snapshot",environment:this.environment,instruments:await this.instruments(),accounts,

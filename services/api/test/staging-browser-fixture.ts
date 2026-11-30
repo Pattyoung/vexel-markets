@@ -41,9 +41,10 @@ export async function browserStaging(connectionString:string,origin:string){
       GRANT INSERT ON vexel_live.identities,vexel_live.credentials,vexel_live.sessions,vexel_live.refresh_history,
         vexel_live.identity_challenges,vexel_live.identity_throttle,vexel_live.security_events,vexel_live.orders,
         vexel_live.fills,vexel_live.allocations,vexel_live.journals,vexel_live.audit_outbox,vexel_live.terminal_events,
-        vexel_live.requote_offers,vexel_live.requote_resolutions TO ${role};
+        vexel_live.requote_offers,vexel_live.requote_resolutions,vexel_live.staging_instructions,
+        vexel_live.staging_instruction_history,vexel_live.staging_instruction_requests,vexel_live.staging_risk_events TO ${role};
       GRANT UPDATE ON vexel_live.credentials,vexel_live.sessions,vexel_live.identity_challenges,vexel_live.identity_throttle,
-        vexel_live.accounts,vexel_live.instruments,vexel_live.requote_offers TO ${role};
+        vexel_live.accounts,vexel_live.instruments,vexel_live.requote_offers,vexel_live.staging_instructions TO ${role};
       GRANT USAGE ON ALL SEQUENCES IN SCHEMA vexel_live TO ${role}`);
     const id=(await owner.query("SELECT database_id FROM vexel_live.environment")).rows[0].database_id;
     let token="";
@@ -72,8 +73,11 @@ export async function browserStaging(connectionString:string,origin:string){
     const spec=await approve("specification",{...band,method:"linear",contractSize:"100",minLots:"0.1",maxLots:"5",lotStep:"0.1",
       commissionPerLot:"2",financing:"none",profitCurrency:"USD",
       pricing:{tick:"0.01",spreadTicks:2,maxSpreadTicks:5,maxAgeMs:180000,futureSkewMs:0,maxMoveBps:500,recoveryTicks:2}});
-    await approve("execution",{model:"instant",exactPrice:true,rounding:"half_away_from_zero",requote:true,requoteMs:45000});
-    await approve("risk",{marginPerLot:"100",maxAccountLots:"5",maxGrossLots:"5"});
+    await approve("execution",{model:"instant",exactPrice:true,rounding:"half_away_from_zero",requote:true,requoteMs:45000,
+      automation:"executable_side_v1",automationMaxAdverse:"0.1",protectionGap:"current_only"});
+    await approve("risk",{marginPerLot:"100",maxAccountLots:"5",maxGrossLots:"5",
+      automation:"liquidation_v1",unavailableValuation:"hold",marginCallPercent:"1000",stopOutPercent:"800",
+      stagingLiquidation:"enabled",negativeEquity:"hold",liquidationPriority:"highest_margin",liquidationLots:"full"});
     await owner.query(`INSERT INTO vexel_live.charts(id,entity,currency,precision,active_window,approved_by,evidence_reference)
       VALUES($1,'staging-fixture','USD',2,tstzrange(now()-interval '1 minute',now()+interval '1 hour','[)'),$2,'staging only')`,[chart,reviewer]);
     await owner.query(`INSERT INTO vexel_live.chart_accounts(chart_id,purpose,code,book)

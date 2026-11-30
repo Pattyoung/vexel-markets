@@ -1,6 +1,6 @@
 # Production brokerage roadmap
 
-**Planning baseline** 28 November 2026, repository commit f7d97a5.
+**Implementation baseline** 30 November 2026, verified parent `50ff093` and the staging automation increment below.
 
 **Decision** Build a production-capable international CFD brokerage incrementally on the existing repository. The current runtime remains a local demo. No legal authorization, symbol eligibility, production execution or money movement is established by this directive.
 
@@ -19,8 +19,8 @@
 | Identity and administration | Local demo email/password and staff TOTP, bearer revocation, role guards, customer ownership, invite registration, demo USD accounts, status and audit workflows. | Integrate approved IdP, email verification, recovery, customer MFA, KYC/KYB and classifications. Extend account currency, type, leverage and permissions. Separate customer/staff identities and scope powers for executive, finance, compliance and dealing work. |
 | Instrument catalog | PostgreSQL instruments registry with asset class and currencies, catalog-role creation, listing toggles and audit. Listing is presentation state. | Add editable versioned specifications and approval history for instrument and account policies. Separate draft, published and execution-eligible states. Listing alone cannot enable trade. |
 | Market data and pricing | Read-only replay and adapter seam, normalized provenance, stale/anomaly checks, fixed tick spread approval, immutable quotes, snapshots and authenticated streams. | Integrate authorized providers, entitlement registry, instrument/account-type variable spreads and effective versions, exact markup attribution, session management and scalable stream distribution. Validate that policy and trigger design prevent spread manipulation. |
-| Orders and positions | Atomic order rejection, quote-head validation, idempotency, history and audit. No backend fills. | Add authoritative order state machine, explicit requote acceptance, fills, positions and protection. Preserve the existing receipt model and make recovery after an unknown outcome usable across reconnects. |
-| Risk and dealing | Exact fixture-tested calculations, risk input and limit evaluator, lot exposure projection, immutable allocation and independent reconciliation helpers. Current fills have no connected writer. | Integrate approved marks, conversions, margin and capital facts, instrument and account overrides, dynamic restrictions, automatic closeout, verified P&L, and instrument, account and customer exposure. Commit decisions and alerts with the authoritative state transition. |
+| Orders and positions | The shared atomic writer commits demo and isolated staging fills, positions, requotes, dealing and journals. The staging market workflow is browser-tested. | Staging pending and protective instructions have an event-driven lifecycle. Extend full race, restart and order-type verification. Commercial execution stays disabled. |
+| Risk and dealing | Governed demo calculations and closeout exist. Staging values same-currency exposures and records policy-backed warning and eligibility transitions. | Staging liquidation, multi-currency marks, leverage overrides, maintenance margin and funding controls remain incomplete. |
 | Payments and ledger | Atomic virtual USD payments and transfers, immutable separate customer and broker books, guarded posting, idempotency, reconciliation readouts and provider planning contracts. | Add approved funding rails and crypto operations ledger, scoped asset/network catalog, verified confirmations and screening, custody statements, cash settlement, reversals, fee and trading posting maps and reconciliation. Preserve append-only posting discipline. |
 | Infrastructure and assurance | Existing pnpm monorepo, Next.js apps, NestJS, PostgreSQL migrations, Jest, Playwright, isolated database restart and cold-copy restore. No production IaC or deployment evidence. | Add environment separation, controlled IaC and CI/CD, runtime DB roles and secret management, trusted audit storage, metrics and paging, production-shaped load tests, backups and verified disaster recovery. |
 
@@ -55,4 +55,11 @@ The live customer gateway now has separate registration, verification, sessions,
 
 The controlled staging gateway now connects the customer terminal to the shared market-order writer, including requote resolution, partial close, full close, server margin estimates and independent fill reconciliation. PostgreSQL notification wakes snapshot delivery from committed events. The live gateway can validate configured staff OIDC tokens and apply audited reference suspension and recovery.
 
-The next execution increment is pending and protective order processing, broader portfolio valuation with approved FX and financing, and independently authorized commercial quote ingestion. Commercial release and custody remain independently gated. See [isolated execution and evidence](LIVE_DATABASE_AND_EXECUTION_EVENTS.md).
+| Status | Scope |
+| --- | --- |
+| Implemented and tested | Isolated market orders, requotes and partial/full closures with independent reconciliation. Existing demo regression and staged browser workflow. |
+| Implemented, broader verification pending | Staging limit, stop and stop-limit on both sides, position protection and its durable watermark, and versioned margin warnings and stop-out eligibility. |
+| Incomplete | Broader staging liquidation coverage, protection-triggered requote handling, governed multi-currency accounting and financing, and Operations automation dashboards. |
+| Disabled by release gate | Commercial orders, commercial pricing and funding. No demo or staging fixture can acquire commercial authority. |
+
+See [isolated execution and evidence](LIVE_DATABASE_AND_EXECUTION_EVENTS.md).

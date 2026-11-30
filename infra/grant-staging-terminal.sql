@@ -15,3 +15,7 @@ GRANT INSERT ON vexel_live.identities,vexel_live.credentials,vexel_live.sessions
 GRANT UPDATE ON vexel_live.credentials,vexel_live.sessions,vexel_live.identity_challenges,vexel_live.identity_throttle,
   vexel_live.accounts,vexel_live.instruments,vexel_live.requote_offers TO vexel_staging_runtime;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA vexel_live TO vexel_staging_runtime;
+GRANT INSERT ON vexel_live.staging_instructions,vexel_live.staging_instruction_history,
+  vexel_live.staging_instruction_requests TO vexel_staging_runtime;
+GRANT UPDATE ON vexel_live.staging_instructions TO vexel_staging_runtime;
+GRANT INSERT ON vexel_live.staging_risk_events TO vexel_staging_runtime;

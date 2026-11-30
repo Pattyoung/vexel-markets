@@ -88,6 +88,11 @@ export class LiveExecution {
     } finally { client.release(discard); }
   }
 
+  /** Internal transaction entry for a staging instruction. The caller owns the account lock. */
+  async executeInstruction(client:PoolClient,actor:Actor,order:LiveOrder) {
+    return this.transact(client,actor,order);
+  }
+
   private async transact(client:PoolClient,actor:Actor,order:LiveOrder) {
     const reject=(reason:string)=>({status:"rejected",reason});
     const {rows:[boundary]}=await client.query(`SELECT release_state='blocked' AND vexel_live.fixture_evidence_allowed() AS fixture

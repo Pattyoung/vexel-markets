@@ -4,6 +4,7 @@ import { atoms,price, type Policy } from "../market/pricing";
 import { CustomerAuth } from "./customer-auth";
 import { LiveExecution } from "./execution";
 import { reconcileLiveAccount } from "./reconcile";
+import { StagingInstructions } from "./staging-instructions";
 
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const field=(body:Record<string,unknown>,key:string)=>typeof body[key]==="string" ? body[key] as string : "";
@@ -47,6 +48,7 @@ function verifiedQuote(row:Record<string,any>) {
 
 export class StagingOrders {
   private readonly execution:LiveExecution;
+  readonly instructions:StagingInstructions;
 
   private constructor(private readonly pool:Pool,auth:CustomerAuth) {
     this.execution=new LiveExecution(pool,async credential=>{
@@ -58,6 +60,7 @@ export class StagingOrders {
       await client.query(`INSERT INTO vexel_live.terminal_events(account_id,source_id,kind,evidence)
         VALUES($1,$2,'valuation',$3)`,[order.account,fill.executionId,report]);
     });
+    this.instructions=new StagingInstructions(pool,this.execution,client=>this.executableQuotes(client));
   }
 
   static async open(pool:Pool,auth:CustomerAuth,expected:{database:string;id:string}) {
@@ -102,12 +105,88 @@ export class StagingOrders {
         evidence->>'equity' AS equity,evidence->>'usedMargin' AS "usedMargin",evidence->>'freeMargin' AS "freeMargin"
         FROM vexel_live.terminal_events WHERE account_id=$1 AND kind='valuation' AND evidence->>'equity' IS NOT NULL
         ORDER BY sequence DESC LIMIT 1`,[account]) : {rows:[]};
+      const {rows:[risk]}=await client.query(`SELECT status,recorded_at AS "recordedAt" FROM vexel_live.staging_risk_events
+        WHERE account_id=$1 ORDER BY recorded_at DESC,id DESC LIMIT 1`,[account]);
+      const {rows:[liquidation]}=await client.query(`SELECT evidence->'liquidation' AS outcome,recorded_at AS "recordedAt"
+        FROM vexel_live.staging_risk_events WHERE account_id=$1 AND evidence ? 'liquidation'
+        ORDER BY recorded_at DESC,id DESC LIMIT 1`,[account]);
       await client.query("COMMIT");
-      return {...report,lastValid:historical ?? null};
+      return {...report,lastValid:historical ?? null,risk:risk ?? null,lastLiquidation:liquidation ?? null};
     } catch(error) {
       await client.query("ROLLBACK");
       throw error;
     } finally {client.release();}
+  }
+
+  async monitorRisk() {
+    const {rows:accounts}=await this.pool.query(`SELECT account_id FROM vexel_live.positions WHERE remaining<>0
+      UNION SELECT account_id FROM vexel_live.staging_risk_events r
+        WHERE status<>'healthy' AND NOT EXISTS(SELECT 1 FROM vexel_live.staging_risk_events n
+          WHERE n.account_id=r.account_id AND n.recorded_at>r.recorded_at)`);
+    for (const {account_id:account} of accounts) {
+      const client=await this.pool.connect();
+      let discard=false;
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT id FROM vexel_live.accounts WHERE id=$1 FOR UPDATE",[account]);
+        const {rows:positions}=await client.query(`SELECT DISTINCT instrument_id FROM vexel_live.positions
+          WHERE account_id=$1 AND remaining<>0 ORDER BY instrument_id`,[account]);
+        const {rows:[prior]}=await client.query(`SELECT policy_id,status,evidence FROM vexel_live.staging_risk_events
+          WHERE account_id=$1 ORDER BY recorded_at DESC,id DESC LIMIT 1`,[account]);
+        if (positions.length!==1 && !(positions.length===0 && prior)) {await client.query("COMMIT");continue;}
+        if (positions.length) await client.query("SELECT id FROM vexel_live.instruments WHERE id=$1 FOR UPDATE",[positions[0].instrument_id]);
+        const {rows:[policy]}=positions.length ? await client.query(`SELECT id,terms FROM vexel_live.effective_trading_versions
+          WHERE instrument_id=$1 AND kind='risk'`,[positions[0].instrument_id]) : {rows:[{id:prior.policy_id,terms:null}]};
+        const margin=atoms(policy?.terms?.marginCallPercent), stop=atoms(policy?.terms?.stopOutPercent);
+        if (positions.length && (policy?.terms?.automation!=="liquidation_v1" || policy.terms.unavailableValuation!=="hold"
+          || !margin || !stop || stop>=margin)) {await client.query("COMMIT");continue;}
+        const quotes=await this.executableQuotes(client);
+        const quoteIds=quotes.filter(q=>positions.some(p=>p.instrument_id===q.instrumentId)).map(q=>q.quoteId);
+        const report=await reconcileLiveAccount(client,account,quoteIds);
+        const {rows:[level]}=positions.length ? await client.query(`SELECT CASE WHEN $1::numeric IS NULL THEN 'valuation_unavailable'
+          WHEN $2::numeric<=0 THEN 'healthy' WHEN 100*$1::numeric<=$2::numeric*$3::numeric THEN 'stop_out_eligible'
+          WHEN 100*$1::numeric<=$2::numeric*$4::numeric THEN 'margin_call' ELSE 'healthy' END AS status`,
+        [report.equity,report.usedMargin,policy.terms.stopOutPercent,policy.terms.marginCallPercent]) : {rows:[{status:"healthy"}]};
+        let liquidation:object|undefined;
+        const terms=policy.terms;
+        const quote=quotes.find(q=>q.instrumentId===positions[0]?.instrument_id);
+        if (level.status==="stop_out_eligible" && quote && terms?.stagingLiquidation==="enabled" &&
+          terms.negativeEquity==="hold" && (terms.liquidationPriority==="highest_margin" || terms.liquidationPriority==="oldest_first")) {
+          const {rows:[position]}=await client.query(`SELECT p.position_id,p.version,p.remaining::text AS remaining,f.executed_at
+            FROM vexel_live.positions p JOIN vexel_live.fills f ON f.position_id=p.position_id AND f.version=1
+            WHERE p.account_id=$1 AND p.instrument_id=$2 AND p.remaining<>0
+            ORDER BY CASE WHEN $3='highest_margin' THEN p.margin END DESC NULLS LAST,f.executed_at,p.position_id LIMIT 1`,
+          [account,quote.instrumentId,terms.liquidationPriority]);
+          if (position) {
+            const size=position.remaining.replace(/^-/,"");
+            const approved=terms.liquidationLots;
+            const lots=approved==="full" ? size : atoms(approved) ?
+              (atoms(approved)!<atoms(size)! ? approved : size) : undefined;
+            const key="liquidation_"+position.position_id+"_"+position.version+"_"+quote.sequence;
+            if (lots && prior?.evidence?.liquidation?.key!==key) {
+              const {rows:[owner]}=await client.query("SELECT customer_id FROM vexel_live.accounts WHERE id=$1",[account]);
+              const side=position.remaining.startsWith("-") ? "buy" : "sell";
+              const result=await this.execution.executeInstruction(client,{customerId:owner.customer_id,correlationId:randomUUID()},
+                {account,instrument:quote.instrumentId,positionId:position.position_id,quote:quote.quoteId,
+                  lots,side,price:side==="buy" ? quote.ask : quote.bid,requestKey:key});
+              liquidation={key,positionId:position.position_id,lots,quoteId:quote.quoteId,priority:terms.liquidationPriority,...result};
+            }
+          }
+        }
+        if (liquidation || level.status!==prior?.status || policy.id!==prior?.policy_id) {
+          const id=randomUUID();
+          const evidence={...report,marginCallPercent:policy.terms?.marginCallPercent,stopOutPercent:policy.terms?.stopOutPercent,liquidation};
+          await client.query(`INSERT INTO vexel_live.staging_risk_events(id,account_id,policy_id,status,quote_ids,evidence)
+            VALUES($1,$2,$3,$4,$5,$6)`,[id,account,policy.id,level.status,quoteIds,evidence]);
+          await client.query("INSERT INTO vexel_live.terminal_events(account_id,source_id,kind,evidence) VALUES($1,$2,'risk',$3)",
+            [account,id,{status:level.status,policyId:policy.id,liquidation}]);
+        }
+        await client.query("COMMIT");
+      } catch(error) {
+        try {await client.query("ROLLBACK");} catch {discard=true;}
+        throw error;
+      } finally {client.release(discard);}
+    }
   }
 
   async estimate(account:string,instrument:string,lots:string){

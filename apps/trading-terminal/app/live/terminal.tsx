@@ -12,13 +12,17 @@ type Instrument={id:string;symbol:string;asset_class:string;reference?:Price|nul
     financing?:string;tick?:string;sessionFrom?:string;sessionTo?:string}};
 type Position={position_id:string;instrument_id:string;remaining:string;margin:string};
 type Valuation={actualBalance:string;equity:string|null;usedMargin:string;freeMargin:string|null;unrealizedPnl:string|null;marginLevel:string|null;
-  positions:{positionId:string;pnl:string|null;status:string}[];lastValid?:{recordedAt:string;equity:string}};
+  positions:{positionId:string;pnl:string|null;status:string}[];lastValid?:{recordedAt:string;equity:string};risk?:{status:string}|null;
+  lastLiquidation?:{outcome:{status:string;lots:string};recordedAt:string}|null};
 type Order={id:string;decision:string;reason:string};
 type Offer={id:string;price:string;decision:string|null;expires_at:string;quote_id:string};
 type Transaction={event_id:string;kind:string;amount:string;currency:string};
 type History={position_id:string;price:string;delta:string;pnl:string;executed_at:string};
+type Instruction={id:string;kind:string;side:string;instrument_id:string;position_id:string|null;state:string;revision:number;
+  terms:Record<string,string>;last_decision:string};
 type Snapshot={type:string;environment:"live"|"staging_test";accountId?:string;sequence?:string;accounts:Account[];
-  instruments:Instrument[];positions?:Position[];orders?:Order[];requotes?:Offer[];valuation?:Valuation;transactions?:Transaction[];history?:History[]};
+  instruments:Instrument[];positions?:Position[];orders?:Order[];requotes?:Offer[];valuation?:Valuation;transactions?:Transaction[];
+  history?:History[];instructions?:Instruction[]};
 
 const categories:Record<string,string>={forex:"Forex",metals:"Metals",energies:"Energies",indices:"Indices",stocks:"Stock CFDs",crypto:"Cryptocurrency CFDs"};
 
@@ -45,6 +49,12 @@ export function LiveTerminal(){
   const [bars,setBars]=useState<Bar[]>([]);
   const [lots,setLots]=useState("");
   const [side,setSide]=useState("buy");
+  const [orderType,setOrderType]=useState("market");
+  const [trigger,setTrigger]=useState("");
+  const [limit,setLimit]=useState("");
+  const [expiry,setExpiry]=useState("");
+  const [editing,setEditing]=useState<Instruction>();
+  const [protection,setProtection]=useState<Position>();
   const [pinned,setPinned]=useState<TestQuote>();
   const [estimate,setEstimate]=useState<{status:string;margin?:string;commission?:string;currency?:string}>();
   const [closing,setClosing]=useState<Position>();
@@ -157,6 +167,7 @@ export function LiveTerminal(){
       setMessage(result.status==="filled" ? "Staging fill committed" : result.status==="requote" ? "Review the new test quote" :
         (result.reason ?? result.status).replaceAll("_"," "));
       if (result.status==="filled" || result.status==="requote") {setClosing(undefined);setPinned(undefined);}
+      if (result.status==="working") {setEditing(undefined);setProtection(undefined);}
     } catch {setMessage("Order outcome unconfirmed. Retry the same request to recover its result.");}
     finally {setSubmitting(false);}
   }
@@ -194,6 +205,8 @@ export function LiveTerminal(){
           <p>Balance {valuation?.actualBalance ?? account.balance} {account.currency} · Equity {valuation ? valuation.equity ?? "Unavailable" : account.equity ?? "Unavailable"}
             {" · "}Used margin {valuation?.usedMargin ?? account.used_margin} · Free margin {valuation ? valuation.freeMargin ?? "Unavailable" : account.free_margin ?? "Unavailable"}</p>
           <p>Floating P&L {valuation?.unrealizedPnl ?? "Unavailable"} · Margin level {valuation?.marginLevel ? valuation.marginLevel+"%" : "Unavailable"}</p>
+          {valuation?.risk && valuation.risk.status!=="healthy" && <p>Risk status {valuation.risk.status.replaceAll("_"," ")}</p>}
+          {valuation?.lastLiquidation && <p>Last test liquidation {valuation.lastLiquidation.outcome.status} · {valuation.lastLiquidation.outcome.lots} lots</p>}
           {valuation?.lastValid && <p>Last recorded equity {valuation.lastValid.equity} · Historical at {new Date(valuation.lastValid.recordedAt).toLocaleTimeString()}</p>}
         </> : <p>No live accounts are available.</p>}
       </section>
@@ -227,7 +240,21 @@ export function LiveTerminal(){
           {staging && <>
             <label>Side <select value={side} onChange={event=>setSide(event.target.value)}><option value="buy">Buy</option><option value="sell">Sell</option></select></label>
             <label>Volume (lots) <input value={lots} inputMode="decimal" onChange={event=>setLots(event.target.value)} /></label>
-            <p>Order type Market · Financing {spec?.financing ?? "Unavailable"}</p>
+            <label>Order type <select value={orderType} disabled={Boolean(editing)} onChange={event=>setOrderType(event.target.value)}>
+              <option value="market">Market</option><option value="limit">Limit</option><option value="stop">Stop</option>
+              <option value="stop_limit">Stop-limit</option>
+            </select></label>
+            {(orderType==="stop" || orderType==="stop_limit") && <label>Trigger price <input inputMode="decimal" value={trigger} onChange={event=>setTrigger(event.target.value)} /></label>}
+            {(orderType==="limit" || orderType==="stop_limit") && <label>Limit price <input inputMode="decimal" value={limit} onChange={event=>setLimit(event.target.value)} /></label>}
+            {orderType!=="market" && <label>Expires at <input type="datetime-local" value={expiry} onChange={event=>setExpiry(event.target.value)} /></label>}
+            <p>Financing {spec?.financing ?? "Unavailable"}</p>
+            {orderType!=="market" && <button className="action" disabled={!account?.eligible || !instrument || !quote || estimate?.status!=="estimated" || submitting}
+              onClick={()=>{if(instrument)void submit("instructions",{action:editing ? "amend" : "place",kind:orderType,instrument:instrument.id,side,lots,
+                trigger,limit,expiresAt:expiry ? new Date(expiry).toISOString() : "",
+                ...(editing ? {id:editing.id,revision:String(editing.revision)} : {})});}}>
+              {editing ? "Save pending amendment" : "Place test pending order"}</button>}
+            {editing && <button className="action" onClick={()=>setEditing(undefined)}>Discard amendment</button>}
+            {orderType==="market" && <>
             <button className="action" disabled={!quote} onClick={()=>{if (quote) setPinned(quote);}}>Use displayed test quote</button>
             {pinned && <p>Requested test quote {pinned.bid} / {pinned.ask}</p>}
             {estimate?.status==="invalid_volume" && <p role="alert">Volume is outside the instrument limits or increment.</p>}
@@ -235,6 +262,7 @@ export function LiveTerminal(){
             <button className="action" disabled={!account?.eligible || !orderQuote || estimate?.status!=="estimated" || submitting}
               onClick={()=>{if(orderQuote)void submit("orders",{type:"market",side,lots,instrument:orderQuote.instrumentId,quote:orderQuote.quoteId,
                 price:side==="buy" ? orderQuote.ask : orderQuote.bid});}}>Submit test market order</button>
+            </>}
           </>}
         </section>
       </div>
@@ -245,6 +273,7 @@ export function LiveTerminal(){
           {instruments.find(row=>row.id===position.instrument_id)?.symbol ?? position.instrument_id} · {position.remaining} lots · Margin {position.margin}
           {" · "}P&L {valuation?.positions.find(row=>row.positionId===position.position_id)?.pnl ?? "Unavailable"}
           {staging && <button className="action" onClick={()=>{setClosing(position);setLots(position.remaining.replace(/^-/,""));setPinned(undefined);}}>Close position</button>}
+          {staging && <button className="action" onClick={()=>setProtection(position)}>Position protection</button>}
         </div>)}
         {closing && <form onSubmit={event=>{
           event.preventDefault();
@@ -256,8 +285,34 @@ export function LiveTerminal(){
           <button className="action" disabled={submitting || !instruments.some(row=>row.id===closing.instrument_id && row.testQuote)}>Confirm test close</button>
           <button className="action" type="button" onClick={()=>setClosing(undefined)}>Cancel close</button>
         </form>}
+        {protection && (() => {
+          const current=detail?.instructions?.find(row=>row.position_id===protection.position_id && row.state==="working");
+          return <form key={protection.position_id+String(current?.revision)} onSubmit={event=>{
+            event.preventDefault();
+            const fields=new FormData(event.currentTarget);
+            void submit("instructions",{action:current ? "amend" : "place",kind:"protection",positionId:protection.position_id,
+              instrument:protection.instrument_id,stopLoss:String(fields.get("stopLoss") ?? ""),takeProfit:String(fields.get("takeProfit") ?? ""),
+              trail:String(fields.get("trail") ?? ""),...(current ? {id:current.id,revision:String(current.revision)} : {})});
+          }}>
+            <label>Stop loss <input name="stopLoss" inputMode="decimal" defaultValue={current?.terms.stopLoss} /></label>
+            <label>Take profit <input name="takeProfit" inputMode="decimal" defaultValue={current?.terms.takeProfit} /></label>
+            <label>Trailing distance <input name="trail" inputMode="decimal" defaultValue={current?.terms.trail} /></label>
+            <button className="action" disabled={submitting}>Save test protection</button>
+            {current && <button className="action" type="button" disabled={submitting}
+              onClick={()=>{void submit("instructions",{action:"cancel",id:current.id,revision:String(current.revision)});setProtection(undefined);}}>Remove protection</button>}
+          </form>;
+        })()}
       </section>
       <div className="grid gap-3 lg:grid-cols-2">
+        {staging && <section className="panel p-4"><h2>Pending and protective instructions</h2>
+          {detail?.instructions?.map(row=><div key={row.id}>{row.kind.replaceAll("_"," ")} · {row.side} · {row.state} · {row.last_decision?.replaceAll("_"," ")}
+            {row.state==="working" && row.kind!=="protection" && <button className="action" onClick={()=>{
+              setEditing(row);setInstrumentId(row.instrument_id);setOrderType(row.kind);setSide(row.side);
+              setLots(row.terms.lots ?? "");setTrigger(row.terms.trigger ?? "");setLimit(row.terms.limit ?? "");setExpiry("");
+            }}>Amend pending order</button>}
+            {["working","armed"].includes(row.state) && <button className="action" disabled={submitting}
+              onClick={()=>void submit("instructions",{action:"cancel",id:row.id,revision:String(row.revision)})}>Cancel instruction</button>}
+          </div>)}</section>}
         <section className="panel p-4"><h2>Requotes</h2>
           {detail?.requotes?.map(offer=><div key={offer.id}>Test price {offer.price} · {offer.decision ?? "Awaiting response"}
             {!offer.decision && staging && <>

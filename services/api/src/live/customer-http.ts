@@ -80,6 +80,11 @@ export class LiveCustomerApi {
       }
       const actor=await this.auth.principal(access);
       if (!actor) { reply(response,401,{status:"authentication_required"});return true; }
+      if (path==="/v1/live/operations/staging-automation" && request.method==="GET" && this.staging) {
+        if (actor.role!=="operations" && actor.role!=="dealing") {reply(response,403,{status:"forbidden"});return true;}
+        await this.auth.accessEvent(actor,"staging_automation_inspected",correlation);
+        reply(response,200,await this.staging.instructions.status());return true;
+      }
       const [,controlled,action]=path.match(/^\/v1\/live\/operations\/reference\/([^/]+)\/(suspend|resume)$/) ?? [];
       if (controlled && request.method==="POST") {
         if (actor.role!=="operations") {reply(response,403,{status:"forbidden"});return true;}
@@ -133,7 +138,7 @@ export class LiveCustomerApi {
         reply(response,200,{environment:this.environment,bars:await this.staging.chart(query.get("instrument") ?? "",query.get("frame") ?? "")});
         return true;
       }
-      const [,account,resource]=path.match(/^\/v1\/live\/accounts\/([^/]+)\/(positions|history|orders|transactions|requotes|close|valuation|estimate)$/) ?? [];
+      const [,account,resource]=path.match(/^\/v1\/live\/accounts\/([^/]+)\/(positions|history|orders|transactions|requotes|close|valuation|estimate|instructions)$/) ?? [];
       if (!account || !uuid.test(account)) { reply(response,404,{status:"not_found"});return true; }
       const allowed=await this.pool.query("SELECT 1 FROM vexel_live.accounts WHERE id=$1 AND customer_id=$2",[account,actor.id]);
       if (!allowed.rowCount) {
@@ -150,6 +155,19 @@ export class LiveCustomerApi {
         }
         await this.auth.accessEvent(actor,"trading_request_release_blocked",correlation);
         reply(response,409,{status:"live_release_blocked"});return true;
+      }
+      if (resource==="instructions" && this.staging) {
+        if (request.method==="GET") {
+          reply(response,200,{environment:this.environment,rows:await this.staging.instructions.list(account)});return true;
+        }
+        if (request.method==="POST") {
+          let body:Body;
+          try {body=await read(request);} catch {reply(response,400,{status:"invalid_body"});return true;}
+          const key=request.headers["idempotency-key"];
+          const result=await this.staging.instructions.command(account,{customerId:actor.id,correlationId:correlation},
+            typeof key==="string" ? key : "",body);
+          reply(response,200,result);return true;
+        }
       }
       if (request.method==="POST" && resource==="estimate" && this.staging) {
         let body:Body;
@@ -233,7 +251,8 @@ export class LiveCustomerApi {
           (SELECT coalesce(max(sequence),0)::text FROM vexel_live.terminal_events WHERE account_id=$1 OR kind='quote') AS sequence`,[accountId])).rows[0] : {};
         const snapshots=JSON.stringify({type:"snapshot",environment:this.environment,instruments:await this.instruments(),accounts,
           ...(account ? {accountId,...account,...detail} : {}),
-          ...(this.staging && accountId ? {valuation:await this.staging.valuation(accountId)} : {})});
+          ...(this.staging && accountId ? {valuation:await this.staging.valuation(accountId),
+            instructions:await this.staging.instructions.list(accountId)} : {})});
         if (ws.bufferedAmount>128*1024) ws.close(1013,"Consumer too slow");
         else if (snapshots!==last && ws.readyState===WebSocket.OPEN) { ws.send(snapshots);last=snapshots; }
       } catch { ws.close(1011,"Snapshot unavailable"); } finally { active=false; }

@@ -1,6 +1,7 @@
 import { Pool } from "pg";
 import { CustomerAuth } from "./customer-auth";
 import { mailRelay } from "./mail-relay";
+import { staffOidc } from "./staff-oidc";
 import { stagingTerminal } from "./staging-http";
 
 async function main(){
@@ -12,7 +13,12 @@ async function main(){
     const key=process.env.STAGING_MFA_KEY_HEX;
     if (key && !/^[a-f0-9]{64}$/i.test(key)) throw new Error("Invalid staging MFA key");
     const deliver=mailRelay(process.env.STAGING_MAIL_RELAY_URL,process.env.STAGING_MAIL_RELAY_TOKEN);
-    const api=await stagingTerminal(pool,new CustomerAuth(pool,deliver,undefined,key ? Buffer.from(key,"hex") : undefined),{database,id},
+    const {STAGING_STAFF_ISSUER:issuer,STAGING_STAFF_AUDIENCE:audience,STAGING_STAFF_JWKS_URL:jwksUrl,STAGING_STAFF_MFA_ACR:mfaAcr}=process.env;
+    if ([issuer,audience,jwksUrl,mfaAcr].some(Boolean) && ![issuer,audience,jwksUrl,mfaAcr].every(Boolean)) {
+      throw new Error("Complete staging staff OIDC configuration required");
+    }
+    const staff=issuer && audience && jwksUrl && mfaAcr ? staffOidc({issuer,audience,jwksUrl,mfaAcr}) : undefined;
+    const api=await stagingTerminal(pool,new CustomerAuth(pool,deliver,staff,key ? Buffer.from(key,"hex") : undefined),{database,id},
       (process.env.STAGING_CUSTOMER_ORIGINS ?? "").split(",").map(origin=>origin.trim()).filter(Boolean));
     const close=()=>void api.close().finally(()=>pool.end());
     process.once("SIGINT",close);

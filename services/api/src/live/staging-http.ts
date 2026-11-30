@@ -25,15 +25,29 @@ export async function stagingTerminal(pool:Pool,auth:CustomerAuth,identity:{data
   });
   server.requestTimeout=10000;
   api.attach(server,origins);
-  let listener:PoolClient|undefined, pending:Promise<void>|undefined, stopped=false;
+  let listener:PoolClient|undefined, pending:Promise<void>|undefined, processing:Promise<void>|undefined, stopped=false;
+  let wake=false;
+  const processInstructions=()=>{
+    if (stopped) return;
+    wake=true;
+    if (!processing) processing=(async()=>{
+      while (wake && !stopped) {
+        wake=false;
+        await staging.instructions.work();
+        await staging.monitorRisk();
+      }
+    })().catch(()=>console.error("Staging instruction processing interrupted"))
+      .finally(()=>{processing=undefined;});
+  };
   const listen=async()=>{
     let connection:PoolClient|undefined;
     try {
       connection=await pool.connect();
-      connection.on("notification",()=>api.notify());
+      connection.on("notification",()=>{api.notify();processInstructions();});
       await connection.query("LISTEN vexel_terminal");
       if (stopped) {connection.release(true);return;}
       listener=connection;
+      processInstructions();
       const active=connection;
       active.once("error",()=>{listener=undefined;active.release(true);});
     } catch {
@@ -42,12 +56,14 @@ export async function stagingTerminal(pool:Pool,auth:CustomerAuth,identity:{data
   };
   const timer=setInterval(()=>{
     if (!listener && !pending) pending=listen().finally(()=>{pending=undefined;});
+    processInstructions();
   },3000);
   pending=listen().finally(()=>{pending=undefined;});
   return {server,async close(){
     stopped=true;
     clearInterval(timer);
     await pending;
+    await processing;
     listener?.release(true);
     api.close();
     if (server.listening) await new Promise<void>(resolve=>server.close(()=>resolve()));

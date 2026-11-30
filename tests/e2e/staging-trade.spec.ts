@@ -64,6 +64,7 @@ test("customer submits a reconciled staging trade from the terminal",async({page
     await page.getByRole("button",{name:"Accept test requote"}).click();
     await expect(page.getByText("Staging fill committed")).toBeVisible();
     await expect(page.getByText(/Balance 998 USD · Equity 996 · Used margin 100/)).toBeVisible();
+    await expect(page.getByText("Risk status margin call")).toBeVisible();
     await fixture.quote("103","103.02",true);
     await expect(page.getByText(/Equity Unavailable · Used margin 100/)).toBeVisible();
     await fixture.quote("103","103.02");
@@ -84,6 +85,35 @@ test("customer submits a reconciled staging trade from the terminal",async({page
       (SELECT count(*)::int FROM vexel_live.fills) AS fills,
       (SELECT count(*)::int FROM vexel_live.terminal_events WHERE kind='valuation' AND evidence->>'reconciled'='true') AS reconciled`);
     expect(counts).toEqual({fills:3,reconciled:3});
+    await page.getByRole("combobox",{name:"Order type"}).selectOption("limit");
+    await page.getByLabel("Volume (lots)").fill("0.1");
+    await page.getByLabel("Limit price").fill("103.02");
+    await page.getByRole("button",{name:"Place test pending order"}).click();
+    await expect(page.getByText(/limit · buy · working · placed/)).toBeVisible();
+    await page.getByRole("button",{name:"Amend pending order"}).click();
+    await page.getByLabel("Limit price").fill("103.01");
+    await page.getByRole("button",{name:"Save pending amendment"}).click();
+    await expect(page.getByText(/limit · buy · working · amended/)).toBeVisible();
+    await fixture.quote("102.99","103.01");
+    await expect(page.getByText(/limit · buy · filled · limit crossed/)).toBeVisible();
+    await page.getByRole("button",{name:"Position protection"}).click();
+    await page.getByLabel("Trailing distance").fill("0.50");
+    await page.getByRole("button",{name:"Save test protection"}).click();
+    await expect(page.getByText(/protection · sell · working · placed/)).toBeVisible();
+    await fixture.quote("104","104.02");
+    await expect(page.getByText(/protection · sell · working · trailing watermark/)).toBeVisible();
+    await fixture.quote("103.49","103.51");
+    await expect(page.getByText(/protection · sell · filled · trailing stop/)).toBeVisible();
+    await expect(page.getByText("No open positions are available.")).toBeVisible();
+    await page.getByRole("combobox",{name:"Order type"}).selectOption("market");
+    await page.getByLabel("Volume (lots)").fill("1");
+    await page.getByRole("button",{name:"Submit test market order"}).click();
+    await expect(page.getByRole("button",{name:"Close position",exact:true})).toBeVisible();
+    await fixture.quote("99.49","99.51");
+    await expect(page.getByText("No open positions are available.")).toBeVisible();
+    const liquidations=await fixture.owner.query(`SELECT count(*)::int AS count FROM vexel_live.staging_risk_events
+      WHERE evidence->'liquidation'->>'status'='filled'`);
+    expect(liquidations.rows[0].count).toBe(1);
     await page.getByRole("button",{name:"Sign out"}).click();
     await expect(page.getByRole("status")).toHaveText("Signed out");
   } finally {await fixture.close();}

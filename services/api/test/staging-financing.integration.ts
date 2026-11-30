@@ -78,6 +78,11 @@ test("posts one FX-aware financing accrual per eligible position and reconstruct
     ]));
     const client=await fixture.owner.connect();
     try {
+      // Supply a fresh valuation tick separately from the immutable rollover observations.
+      await client.query(`INSERT INTO vexel_live.fx_observations
+        (id,entitlement_id,provider,provider_symbol,observation_id,base,quote,bid,ask,source_at,provenance)
+        SELECT gen_random_uuid(),entitlement_id,provider,provider_symbol,'valuation-refresh',base,quote,bid,ask,clock_timestamp(),provenance
+        FROM vexel_live.fx_observations`);
       expect(await reconcileLiveAccount(client,fixture.account)).toMatchObject({
         financing:"-4.59",expectedBalance:"988.75",actualBalance:"988.75",reconciled:true,exceptions:[],
       });

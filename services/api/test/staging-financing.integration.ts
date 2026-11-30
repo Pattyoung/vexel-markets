@@ -28,6 +28,12 @@ test("posts one FX-aware financing accrual per eligible position and reconstruct
     await call("auth/verify",{token:fixture.challenge(),password});
     access=(await call("auth/login",{email,password})).accessToken;
     await fixture.fund(email);
+    expect((await call("instruments")).instruments).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:fixture.instrument,specification:expect.objectContaining({
+        financingTerms:expect.objectContaining({currency:"EUR",longRate:"1.25"}),
+        nextFinancing:expect.objectContaining({days:3}),
+      })}),
+    ]));
     expect(await fetch("http://127.0.0.1:"+fixture.port+"/v1/live/operations/staging-financing",
       {headers:{Authorization:"Bearer "+access}}).then(response=>response.status)).toBe(403);
     await fixture.fxPair("EUR","USD","1.10","1.11");

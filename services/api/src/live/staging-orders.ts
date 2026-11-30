@@ -49,7 +49,7 @@ export class StagingOrders {
       CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('contractSize',s.terms->>'contractSize','minLots',s.terms->>'minLots',
         'maxLots',s.terms->>'maxLots','lotStep',s.terms->>'lotStep','profitCurrency',s.terms->>'profitCurrency',
         'commissionPerLot',s.terms->>'commissionPerLot','financing',s.terms->>'financing',
-        'financingTerms',CASE WHEN jsonb_typeof(s.terms->'financing')='object' THEN s.terms->'financing'-'windows' END,
+        'financingTerms',CASE WHEN jsonb_typeof(s.terms->'financing')='object' THEN (s.terms->'financing')-'windows'::text END,
         'nextFinancing',(SELECT to_jsonb(w) FROM vexel_live.financing_windows(
           CASE WHEN jsonb_typeof(s.terms->'financing')='object' THEN s.terms->'financing' ELSE '{"windows":[]}' END) w
           WHERE w.cutoff>statement_timestamp() AND w.days>0 ORDER BY w.cutoff LIMIT 1),

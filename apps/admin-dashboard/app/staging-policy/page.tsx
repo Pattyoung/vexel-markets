@@ -126,7 +126,8 @@ export default function StagingPolicyWorkspace(){
         <button className="rounded border p-2" disabled={busy}>Submit proposal</button>
       </form>}
       {version && allowed[workspace.role] && <form onSubmit={submit} className="grid gap-2 rounded border p-4">
-        <label>Policy action <select name="action">{allowed[workspace.role].map(action=>
+        <label>Policy action <select name="action">{[...allowed[workspace.role],
+          ...(workspace.role==="policy_activator" && version.kind==="account_product" ? ["suspend","resume"] : [])].map(action=>
           <option key={action} value={action}>{action==="finance" ? "Finance approval" : action}</option>)}</select></label>
         <label>Decision reason <input name="reason" className="w-full rounded border p-2" required maxLength={255} /></label>
         <button className="rounded border p-2" disabled={busy}>Record decision</button>

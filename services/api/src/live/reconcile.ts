@@ -58,12 +58,12 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
   ), reservation_evidence AS (
     SELECT i.id,i.instrument_id,origin.evidence->'policies'->>'risk_policy_id' AS policy_id,
       origin.evidence->'policies'->>'specification_id' AS spec_id,latest.recorded_at,
-      latest.evidence->'terms' AS terms,latest.evidence->'terms'->>'lots' AS lots,authorization.quote_id
+      latest.evidence->'terms' AS terms,latest.evidence->'terms'->>'lots' AS lots,reservation_quote.quote_id
     FROM vexel_live.staging_instructions i
     JOIN LATERAL (SELECT h.evidence FROM vexel_live.staging_instruction_history h
       WHERE h.instruction_id=i.id AND h.decision='placed' ORDER BY h.recorded_at,h.id LIMIT 1) origin ON true
     JOIN LATERAL (SELECT h.quote_id FROM vexel_live.staging_instruction_history h
-      WHERE h.instruction_id=i.id AND h.decision IN ('placed','amended') ORDER BY h.recorded_at DESC,h.id DESC LIMIT 1) authorization ON true
+      WHERE h.instruction_id=i.id AND h.decision IN ('placed','amended') ORDER BY h.recorded_at DESC,h.id DESC LIMIT 1) reservation_quote ON true
     JOIN LATERAL (SELECT h.decision,h.evidence,h.recorded_at FROM vexel_live.staging_instruction_history h
       WHERE h.instruction_id=i.id ORDER BY h.recorded_at DESC,h.id DESC LIMIT 1) latest ON true
     WHERE i.account_id=$1 AND origin.evidence->>'kind'<>'protection'

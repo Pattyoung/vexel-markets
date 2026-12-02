@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 
-const actions=new Set(["propose","review","reject","return","finance","activate","retire"]);
+const actions=new Set(["propose","review","reject","return","finance","activate","retire","suspend","resume"]);
 type Context={params:Promise<{action?:string[]}>};
 
 async function forward(request:NextRequest, context:Context) {

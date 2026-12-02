@@ -4,7 +4,8 @@ import { atoms } from "../market/pricing";
 import { validAccountProduct } from "./staging-accounts";
 
 export const staffPolicyRoles:Record<string,string>={propose:"policy_author",review:"policy_reviewer",
-  reject:"policy_reviewer",return:"policy_reviewer",finance:"finance",activate:"policy_activator",retire:"policy_activator"};
+  reject:"policy_reviewer",return:"policy_reviewer",finance:"finance",activate:"policy_activator",retire:"policy_activator",
+  suspend:"policy_activator",resume:"policy_activator"};
 export const policyReaders=new Set([...Object.values(staffPolicyRoles),"operations","dealing"]);
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const iso=/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/;
@@ -18,6 +19,7 @@ export class StagingPolicy {
     return (await this.pool.query(`SELECT p.id,i.symbol,p.instrument_id,p.account_id,p.kind,p.terms,p.effective_window::text,
       p.proposed_by,r.reviewer,f.reviewer AS finance_reviewer,a.activated_by,
       CASE WHEN d.version_id IS NOT NULL THEN d.decision WHEN t.version_id IS NOT NULL THEN 'retired'
+        WHEN a.version_id IS NOT NULL AND p.effective_window @> statement_timestamp() AND h.action='suspend' THEN 'suspended'
         WHEN a.version_id IS NOT NULL AND p.effective_window @> statement_timestamp() THEN 'effective'
         WHEN a.version_id IS NOT NULL AND upper(p.effective_window)<=statement_timestamp() THEN 'expired'
         WHEN a.version_id IS NOT NULL THEN 'scheduled'
@@ -29,6 +31,7 @@ export class StagingPolicy {
       LEFT JOIN vexel_live.trading_version_activations a ON a.version_id=p.id
       LEFT JOIN vexel_live.trading_version_retirements t ON t.version_id=p.id
       LEFT JOIN vexel_live.staging_policy_declines d ON d.version_id=p.id
+      LEFT JOIN vexel_live.staging_product_heads h ON h.product_id=p.id
       WHERE p.terms->>'staffWorkflow'='staging_v1' ORDER BY p.created_at DESC,p.id LIMIT 100`)).rows;
   }
 
@@ -82,6 +85,17 @@ export class StagingPolicy {
         const available=await client.query(`SELECT 1 FROM vexel_live.trading_versions WHERE id=$1 AND terms->>'staffWorkflow'='staging_v1'`,[version]);
         if (!available.rowCount) {await client.query("ROLLBACK");return {status:"conflict",reason:"proposal_unavailable"};}
         switch(action) {
+          case "suspend": case "resume": {
+            const locked=await client.query(`SELECT i.id FROM vexel_live.trading_versions p JOIN vexel_live.instruments i
+              ON i.id=p.instrument_id WHERE p.id=$1 AND p.kind='account_product' FOR UPDATE OF i`,[version]);
+            const state=await client.query(`SELECT coalesce(h.action,'resume') AS action FROM vexel_live.effective_trading_versions p
+              LEFT JOIN vexel_live.staging_product_heads h ON h.product_id=p.id WHERE p.id=$1`,[version]);
+            if (!locked.rowCount || !state.rowCount || state.rows[0].action===action) {
+              await client.query("ROLLBACK");return {status:"conflict",reason:"product_transition_unavailable"};
+            }
+            await client.query(`INSERT INTO vexel_live.staging_product_controls(product_id,action,actor,reason)
+              VALUES($1,$2,$3,$4)`,[version,action,actor,reason]);break;
+          }
           case "review": await client.query(`INSERT INTO vexel_live.trading_version_reviews(version_id,reviewer,evidence_reference)
             VALUES($1,$2,$3)`,[version,actor,reason]);break;
           case "reject": case "return":

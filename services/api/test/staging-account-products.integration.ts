@@ -93,6 +93,12 @@ test("opens only governed owned staging accounts and serializes the account limi
       expect(await reconcileLiveAccount(verifier,funded,[quote])).toMatchObject({reconciled:false,
         exceptions:expect.arrayContaining([expect.objectContaining({kind:"margin_evidence_mismatch"})])});
     } finally {await verifier.query("ROLLBACK");verifier.release();}
+    expect((await call(policies+"suspend",decision,f.financeToken)).status).toBe(403);
+    expect((await call(policies+"suspend",decision,f.activatorToken)).body.status).toBe("recorded");
+    expect((await call("account-products",undefined,customer.token)).body.rows).toEqual([]);
+    expect((await call(orders,{...order,lots:"0.1"},customer.token)).body.reason).toBe("account_product_restricted");
+    expect((await call(policies+"resume",decision,f.activatorToken)).body.status).toBe("recorded");
+    expect((await call("account-products",undefined,customer.token)).body.rows).toHaveLength(1);
     expect((await call(policies+"retire",decision,f.activatorToken)).body.status).toBe("recorded");
     expect((await call(orders,{...order,lots:"0.1"},customer.token)).body.reason).toBe("account_product_restricted");
     const close="accounts/"+funded+"/close";

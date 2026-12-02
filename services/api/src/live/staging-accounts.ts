@@ -48,11 +48,12 @@ async function currentJurisdiction(db:Pool|PoolClient,customer:string) {
 }
 
 export async function allowsStagingProduct(client:PoolClient,account:string,instrument:string,risk:Record<string,unknown>) {
-  const {rows:[config]}=await client.query(`SELECT c.leverage,v.instrument_id,v.id AS effective,v.terms,a.customer_id,i.asset_class
+  const {rows:[config]}=await client.query(`SELECT c.leverage,v.instrument_id,v.id AS effective,v.terms,a.customer_id,i.asset_class,h.action
     FROM vexel_live.staging_account_configurations c LEFT JOIN vexel_live.effective_trading_versions v ON v.id=c.policy_id
     JOIN vexel_live.accounts a ON a.id=c.account_id LEFT JOIN vexel_live.instruments i ON i.id=v.instrument_id
+    LEFT JOIN vexel_live.staging_product_heads h ON h.product_id=c.policy_id
     WHERE c.account_id=$1`,[account]);
-  return !config || Boolean(config.effective && config.instrument_id===instrument &&
+  return !config || Boolean(config.effective && config.action!=="suspend" && config.instrument_id===instrument &&
     permitsLeverage(config.terms,risk,config.leverage) &&
     (!config.terms.assetClass || config.terms.assetClass===config.asset_class) &&
     (!config.terms.jurisdiction || config.terms.jurisdiction===await currentJurisdiction(client,config.customer_id)));
@@ -81,7 +82,8 @@ export class StagingAccounts {
     const {rows}=await this.pool.query(`SELECT p.id,p.instrument_id AS "instrumentId",p.terms,r.terms AS risk,i.asset_class
       FROM vexel_live.effective_trading_versions p JOIN vexel_live.effective_trading_versions r USING(instrument_id)
       JOIN vexel_live.instruments i ON i.id=p.instrument_id
-      WHERE p.kind='account_product' AND r.kind='risk' AND p.terms->'customerIds' ? $1
+      LEFT JOIN vexel_live.staging_product_heads h ON h.product_id=p.id
+      WHERE p.kind='account_product' AND r.kind='risk' AND p.terms->'customerIds' ? $1 AND h.action IS DISTINCT FROM 'suspend'
       ORDER BY p.id LIMIT 100`,[customer]);
     return rows.flatMap(({id,instrumentId,terms,risk,asset_class})=>{
       if ((terms.jurisdiction && terms.jurisdiction!==jurisdiction) || (terms.assetClass && terms.assetClass!==asset_class)) return [];
@@ -136,7 +138,8 @@ export class StagingAccounts {
       if (!policy) return {status:"configuration_unavailable"};
       await db.query("SELECT id FROM vexel_live.instruments WHERE id=$1 FOR SHARE",[policy.instrument_id]);
       const {rows:[effective]}=await db.query(`SELECT terms FROM vexel_live.effective_trading_versions
-        WHERE id=$1 AND kind='account_product' AND terms->'customerIds' ? $2`,[input.policy,customer]);
+        WHERE id=$1 AND kind='account_product' AND terms->'customerIds' ? $2
+        AND NOT EXISTS(SELECT 1 FROM vexel_live.staging_product_heads h WHERE h.product_id=$1 AND h.action='suspend')`,[input.policy,customer]);
       const terms=effective?.terms;
       if (!terms || !terms.currencies.includes(input.currency) || !terms.leverages.includes(leverage))
         return {status:"configuration_unavailable"};

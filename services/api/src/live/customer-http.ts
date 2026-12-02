@@ -129,7 +129,7 @@ export class LiveCustomerApi {
           ["operations","dealing"].includes(actor.role) ? this.market.monitor() : Promise.resolve([])]);
         reply(response,200,{role:actor.role,rows,instruments:instruments.rows,feeds});return true;
       }
-      const [,policyAction]=path.match(/^\/v1\/live\/operations\/staging-policy\/(propose|review|reject|return|finance|activate|retire)$/) ?? [];
+      const [,policyAction]=path.match(/^\/v1\/live\/operations\/staging-policy\/(propose|review|reject|return|finance|activate|retire|suspend|resume)$/) ?? [];
       if (this.staging && policyAction && request.method==="POST") {
         if (actor.role!==staffPolicyRoles[policyAction]) {reply(response,403,{status:"forbidden"});return true;}
         let body:Body;

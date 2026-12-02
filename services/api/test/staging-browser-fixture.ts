@@ -56,7 +56,8 @@ export async function browserStaging(connectionString:string,origin:string|strin
         vexel_live.accounts,vexel_live.instruments,vexel_live.requote_offers,vexel_live.staging_instructions TO ${role};
       GRANT USAGE ON ALL SEQUENCES IN SCHEMA vexel_live TO ${role}`);
     await owner.query(`GRANT INSERT ON vexel_live.accounts,vexel_live.account_books,vexel_live.account_eligibility,
-      vexel_live.staging_account_configurations,vexel_live.staging_account_closures,vexel_live.staging_customer_jurisdictions TO ${role}`);
+      vexel_live.staging_account_configurations,vexel_live.staging_account_closures,vexel_live.staging_customer_jurisdictions,
+      vexel_live.staging_product_controls TO ${role}`);
     const id=(await owner.query("SELECT database_id FROM vexel_live.environment")).rows[0].database_id;
     let token="";
     const financeSubject=randomUUID(),financeToken="test.finance."+randomUUID();

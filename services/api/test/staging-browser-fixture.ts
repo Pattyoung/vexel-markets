@@ -9,7 +9,7 @@ import type { stagingTerminal as StagingTerminal } from "../src/live/staging-htt
 
 export {WebSocket};
 export async function browserStaging(connectionString:string,origin:string|string[],source?:typeof StagingTerminal, portfolio=false,
-  fx?:{currency:string;primaryProfit:string;secondaryProfit:string;financingCutoff?:Date;futureFinancingCutoff?:Date;
+  fx?:{currency:string;primaryProfit:string;secondaryProfit:string;financingCutoff?:Date;browserRollover?:boolean;
     functionalPosting?:boolean;exposures?:boolean;maxAgeMs?:number},
   riskOptions?:{reserve?:boolean;portfolioLiquidation?:boolean;currencyExposure?:boolean;tickContract?:boolean;closedPrimary?:boolean;
     tiered?:boolean;accountPortfolio?:boolean}){
@@ -79,6 +79,10 @@ export async function browserStaging(connectionString:string,origin:string|strin
         [actor,actor,["compliance_reviewer","policy_author","policy_reviewer","policy_activator"][index]]);
     }
     const currency=fx?.currency ?? "USD";
+    // Browser rollover fixtures start their clock after PostgreSQL provisioning and migration.
+    const financingCutoff=fx?.browserRollover ? new Date(Date.now()+40000) : fx?.financingCutoff;
+    const futureFinancingCutoff=fx?.browserRollover && financingCutoff
+      ? new Date(financingCutoff.getTime()+86400000) : undefined;
     async function approve(id:string,kind:string,terms:object){
         const version=randomUUID();
         await owner.query(`INSERT INTO vexel_live.trading_versions(id,instrument_id,kind,terms,effective_window,proposed_by)
@@ -98,10 +102,10 @@ export async function browserStaging(connectionString:string,origin:string|strin
         ...(riskOptions?.tickContract ? {method:"tick_value_v1",contractSize:"10",priceMultiplier:"25",tickValue:"0.25",
           minimumStopDistance:"0.10",orderTypes:["market","limit","stop","protection"],
           marketWindows:riskOptions.closedPrimary ? [] : [{opens:band.sessionFrom,closes:band.sessionTo}]} : {}),
-        commissionPerLot:"2",financing:fx?.financingCutoff && assetClass==="forex" ? {
+        commissionPerLot:"2",financing:financingCutoff && assetClass==="forex" ? {
           method:"cash_per_lot",currency:"EUR",longRate:"1.25",shortRate:"-2",precision:2,rounding:"half_away_from_zero",
           timezone:"UTC",weekends:"calendar",holidays:[],
-          windows:[fx.financingCutoff,fx.futureFinancingCutoff].filter((cutoff):cutoff is Date=>Boolean(cutoff))
+          windows:[financingCutoff,futureFinancingCutoff].filter((cutoff):cutoff is Date=>Boolean(cutoff))
             .map(cutoff=>({business_date:cutoff.toISOString().slice(0,10),cutoff:cutoff.toISOString(),days:3})),
         } : "none",profitCurrency,
         ...(fx ? {baseCurrency:"GBP",quoteCurrency:"EUR",commission:{method:"per_lot",amount:"2",currency:"EUR"},
@@ -141,7 +145,7 @@ export async function browserStaging(connectionString:string,origin:string|strin
     await owner.query(`INSERT INTO vexel_live.chart_accounts(chart_id,purpose,code,book)
       SELECT $1,purpose,purpose,book FROM (VALUES ('customer_liability','customer'),('cash_control','customer'),
         ('dealing','broker'),('commission','broker'),('broker_control','broker')) c(purpose,book)`,[chart]);
-    if (fx?.financingCutoff || fx?.functionalPosting) {
+    if (financingCutoff || fx?.functionalPosting) {
       const functional=randomUUID();
       await owner.query(`INSERT INTO vexel_live.charts(id,entity,currency,precision,active_window,approved_by,evidence_reference)
         VALUES($1,'staging-fixture','GBP',3,tstzrange(now()-interval '1 minute',now()+interval '1 hour','[)'),$2,'staging only')`,[functional,reviewer]);
@@ -154,7 +158,8 @@ export async function browserStaging(connectionString:string,origin:string|strin
     if (fx?.functionalPosting) await owner.query(`INSERT INTO vexel_live.functional_accounting_periods
       (entity,effective_window,authorized_by,reason) VALUES('staging-fixture',tstzrange(now()-interval '1 minute',
         now()+interval '1 hour','[)'),$1,'fixture accounting period')`,[reviewer]);
-    return {port,account,alternate,instrument,secondary,owner,close,financeToken,operationsToken,authorToken,reviewerToken,activatorToken,challenge:()=>token,
+    return {port,account,alternate,instrument,secondary,owner,close,financeToken,operationsToken,authorToken,reviewerToken,activatorToken,
+      financingCutoff,futureFinancingCutoff,challenge:()=>token,
       async fund(email:string,ids={account,alternate}){
         const {account,alternate}=ids;
         const {rows:[customer]}=await owner.query("SELECT identity_id FROM vexel_live.credentials WHERE email=$1 AND verified",[email]);

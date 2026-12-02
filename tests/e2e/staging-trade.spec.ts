@@ -28,10 +28,8 @@ test("customer sees a posted rollover and its conversion evidence in the termina
   // Warm the browser route before starting the fixture's accounting clock.
   await page.goto(origin+"/live");
   await expect(page.getByRole("heading",{name:"Live account terminal"})).toBeVisible();
-  const financingCutoff=new Date(Date.now()+40000);
-  const futureFinancingCutoff=new Date(financingCutoff.getTime()+86400000);
   const fixture=await browserStaging(database!,origin,undefined,true,
-    {currency:"USD",primaryProfit:"EUR",secondaryProfit:"EUR",financingCutoff,futureFinancingCutoff,maxAgeMs:120000});
+    {currency:"USD",primaryProfit:"EUR",secondaryProfit:"EUR",browserRollover:true,maxAgeMs:120000});
   try {
     const base="http://127.0.0.1:"+fixture.port+"/v1/live/";
     const email="staging-financing-browser@example.test",password="staging-fixture-password";
@@ -47,6 +45,8 @@ test("customer sees a posted rollover and its conversion evidence in the termina
       data:{type:"market",instrument:fixture.instrument,quote,lots:"1",side:"buy",price:"100.02"},
     });
     expect(await opened.json()).toMatchObject({status:"filled"});
+    const {rows:[fill]}=await fixture.owner.query("SELECT executed_at FROM vexel_live.fills");
+    expect(fill.executed_at.getTime()).toBeLessThan(fixture.financingCutoff!.getTime());
     await connectTerminal(page,fixture.port,origin);
     await page.goto(origin+"/live");
     await page.getByLabel("Email",{exact:true}).fill(email);
@@ -67,7 +67,7 @@ test("customer sees a posted rollover and its conversion evidence in the termina
     await page.getByRole("button",{name:"Retry estimate"}).click();
     const {financing}=await (await estimateResponse).json();
     expect(financing).toMatchObject({status:"estimated",amount:"4.13",currency:"USD",windows:[{rate:"1.25",days:3}]});
-    expect(new Date(financing.windows[0].cutoff).toISOString()).toBe(futureFinancingCutoff.toISOString());
+    expect(new Date(financing.windows[0].cutoff).toISOString()).toBe(fixture.futureFinancingCutoff!.toISOString());
     await expect(page.getByText("Estimated financing 4.13 USD across configured rollovers")).toBeVisible();
     await expect(page.getByText(/Rate 1.25 · 3 chargeable days/)).toBeVisible();
     const client=await fixture.owner.connect();

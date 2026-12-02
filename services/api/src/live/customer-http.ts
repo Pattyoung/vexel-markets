@@ -86,6 +86,14 @@ export class LiveCustomerApi {
       }
       const actor=await this.auth.principal(access);
       if (!actor) { reply(response,401,{status:"authentication_required"});return true; }
+      if (this.staging && path==="/v1/live/operations/staging-jurisdiction" && request.method==="POST") {
+        if (actor.role!=="compliance_reviewer") {reply(response,403,{status:"forbidden"});return true;}
+        let body:Body;
+        try {body=await read(request);} catch {reply(response,400,{status:"invalid_body"});return true;}
+        const outcome=await new StagingAccounts(this.pool).classify(actor.id,field(body,"customer"),correlation,
+          field(body,"jurisdiction"),field(body,"evidence"),field(body,"validUntil"));
+        reply(response,outcome.status==="recorded"?200:outcome.status==="not_found"?404:400,outcome);return true;
+      }
       if (this.staging && path==="/v1/live/operations/staging-accounts" && request.method==="GET") {
         if (!policyReaders.has(actor.role) && actor.role!=="compliance_reviewer") {
           reply(response,403,{status:"forbidden"});return true;

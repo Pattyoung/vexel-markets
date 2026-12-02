@@ -85,6 +85,7 @@ export class StagingInstructions {
       const positionId=existing?.position_id ?? (text(body.positionId) || null);
       if (!uuid.test(instrument) || !kinds.includes(kind) || (positionId!==null && !uuid.test(positionId)) ||
         ((kind==="protection")!==(positionId!==null))) return reject("invalid_instruction");
+      await client.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,2601))",[actor.customerId]);
       await lockStagingPortfolio(client,account,instrument);
       const authority=await this.authority(client,instrument);
       const marks=await this.marks(client);
@@ -172,16 +173,18 @@ export class StagingInstructions {
             FROM vexel_live.current_account_eligibility a JOIN vexel_live.account_books b USING(account_id)
             JOIN vexel_live.charts c ON c.id=b.chart_id AND c.active_window @> clock_timestamp() WHERE a.account_id=$1
           ) SELECT $4::numeric-$5::numeric-p.reserved>=(requirement->>'initial')::numeric AS funded,
-              requirement->>'initial' AS amount,s.cutoff,
+              requirement->>'initial' AS amount,requirement->>'mode' AS mode,s.cutoff,
               p.account_lots+o.account_lots+$6::numeric<=$8::numeric AND p.gross_lots+o.gross_lots+$6::numeric<=$9::numeric AS exposure
           FROM pending p CROSS JOIN open o CROSS JOIN sizing s
-          CROSS JOIN LATERAL vexel_live.margin_requirement($10,$7,$6::numeric,s.currency,s.precision,s.cutoff::timestamptz) requirement`,
+          CROSS JOIN LATERAL vexel_live.account_margin_requirement($1,$10,$7,$6::numeric,s.currency,s.precision,s.cutoff::timestamptz,
+            greatest($11::numeric,$12::numeric,$13::numeric)) requirement`,
           [account,instrument,existing?.id ?? null,report.equity,report.usedMargin,lots,risk,
-            risk.maxAccountLots,risk.maxGrossLots,authority.specification_id]);
+            risk.maxAccountLots,risk.maxGrossLots,authority.specification_id,mark.ask,terms.trigger ?? null,terms.limit ?? null]);
           if (capacity?.amount==null) return reject("margin_evidence_unavailable");
           if (!capacity?.funded) return reject("insufficient_pending_margin");
           if (!capacity.exposure) return reject("pending_exposure_limit");
-          if (risk.margin!==undefined) {terms.reservedMargin=capacity.amount;terms.marginCutoff=capacity.cutoff;}
+          if (capacity.mode!=="fixed") {terms.reservedMargin=capacity.amount;terms.marginCutoff=capacity.cutoff;}
+          if (capacity.mode==="product_notional_v1") terms.productMargin=true;
         }
         const projected=await portfolioSnapshot(client,account,marks.map(q=>q.quoteId),{
           instruction:existing?.id ?? null,instrument,specification:authority.specification_id,lots,side});

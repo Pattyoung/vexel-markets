@@ -35,9 +35,9 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
   ), original AS (
     SELECT *,CASE WHEN expected_version=1 THEN 0 ELSE
       (source_price-open_price)*abs(source_delta)*sign(open_delta)*contract_size END AS original_pnl,
-      vexel_live.original_commission(spec,abs(source_delta),source_price) AS original_fee,
-      vexel_live.margin_requirement(specification_id,CASE WHEN opening_margin_at IS NOT NULL THEN opening_risk ELSE risk END,
-        abs(quantity),currency,precision,coalesce(opening_margin_at,executed_at)) AS expected_margin_evidence
+      vexel_live.account_original_commission($1,spec,currency,abs(source_delta),source_price) AS original_fee,
+      vexel_live.account_margin_requirement($1,specification_id,CASE WHEN opening_margin_at IS NOT NULL THEN opening_risk ELSE risk END,
+        abs(quantity),currency,precision,coalesce(opening_margin_at,executed_at),open_price) AS expected_margin_evidence
     FROM reconstructed
   ), converted AS (
     SELECT *,vexel_live.convert_fx(specification_id,original_pnl,spec->>'profitCurrency',currency,precision,fx_at) AS expected_pnl_fx,
@@ -58,20 +58,24 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
   ), reservation_evidence AS (
     SELECT i.id,i.instrument_id,origin.evidence->'policies'->>'risk_policy_id' AS policy_id,
       origin.evidence->'policies'->>'specification_id' AS spec_id,latest.recorded_at,
-      latest.evidence->'terms' AS terms,latest.evidence->'terms'->>'lots' AS lots
+      latest.evidence->'terms' AS terms,latest.evidence->'terms'->>'lots' AS lots,authorization.quote_id
     FROM vexel_live.staging_instructions i
     JOIN LATERAL (SELECT h.evidence FROM vexel_live.staging_instruction_history h
       WHERE h.instruction_id=i.id AND h.decision='placed' ORDER BY h.recorded_at,h.id LIMIT 1) origin ON true
+    JOIN LATERAL (SELECT h.quote_id FROM vexel_live.staging_instruction_history h
+      WHERE h.instruction_id=i.id AND h.decision IN ('placed','amended') ORDER BY h.recorded_at DESC,h.id DESC LIMIT 1) authorization ON true
     JOIN LATERAL (SELECT h.decision,h.evidence,h.recorded_at FROM vexel_live.staging_instruction_history h
       WHERE h.instruction_id=i.id ORDER BY h.recorded_at DESC,h.id DESC LIMIT 1) latest ON true
     WHERE i.account_id=$1 AND origin.evidence->>'kind'<>'protection'
       AND (latest.decision IN ('placed','amended') OR latest.evidence->>'state' IN ('working','armed'))
   ), expected_reservations AS (
     SELECT e.id,e.instrument_id,r.id AS policy_id,e.lots::numeric,
-      (vexel_live.margin_requirement(e.spec_id::uuid,r.terms,e.lots::numeric,b.currency,c.precision,
-        coalesce((e.terms->>'marginCutoff')::timestamptz,e.recorded_at))->>'initial')::numeric AS amount
+      (vexel_live.account_margin_requirement($1,e.spec_id::uuid,r.terms,e.lots::numeric,b.currency,c.precision,
+        coalesce((e.terms->>'marginCutoff')::timestamptz,e.recorded_at),
+        greatest(q.ask,(e.terms->>'trigger')::numeric,(e.terms->>'limit')::numeric))->>'initial')::numeric AS amount
     FROM reservation_evidence e JOIN vexel_live.trading_versions r ON r.id::text=e.policy_id AND r.kind='risk'
     JOIN vexel_live.account_books b ON b.account_id=$1 JOIN vexel_live.charts c ON c.id=b.chart_id
+    LEFT JOIN vexel_live.quotes q ON q.id=e.quote_id
     WHERE r.terms->>'pendingMargin'='reserve_fixed_v1'
   ), actual_reservations AS (
     SELECT instruction_id,instrument_id,risk_policy_id,lots,amount
@@ -212,7 +216,7 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
       WHERE o.account_id=$1 AND o.request->'portfolioDecision'->>'gross' IS NOT NULL
         AND NOT vexel_live.verify_portfolio_evidence(o.account_id,o.request->'portfolioDecision')
     UNION ALL SELECT 'margin_evidence_mismatch',id FROM expected WHERE
-      (expected_margin_evidence->>'mode'='tiered_lots_v1' AND
+      (expected_margin_evidence->>'mode' IN ('tiered_lots_v1','product_notional_v1') AND
         (margin_evidence IS DISTINCT FROM expected_margin_evidence OR margin_at IS DISTINCT FROM opening_margin_at
           OR (expected_version=1 AND (margin_at>executed_at OR margin_at<quote_received_at OR
             (fx_at IS NOT NULL AND margin_at<>fx_at)))))

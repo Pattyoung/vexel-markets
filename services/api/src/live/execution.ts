@@ -139,6 +139,7 @@ export class LiveExecution {
       JOIN vexel_live.charts c ON c.id=m.chart_id AND c.active_window @> clock_timestamp()
       WHERE a.account_id=$1 AND a.eligible`,[order.account]);
     if (!account) return reject("account_unavailable");
+    await client.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,2601))",[actor.customerId]);
     const portfolio=await lockStagingPortfolio(client,order.account,order.instrument);
     const {rows:[authority]}=await client.query(`SELECT s.id AS spec_id,s.terms AS spec,e.id AS policy_id,e.terms AS execution,
       r.id AS risk_id,r.terms AS risk,t.id AS entitlement_id,t.terms AS entitlement
@@ -266,14 +267,14 @@ export class LiveExecution {
         FROM vexel_live.pending_margin_reservations WHERE instruction_id IS DISTINCT FROM $21::uuid
           AND (account_id=$1 OR instrument_id=$2)
       ), selected AS (SELECT * FROM existing WHERE position_id=$3), sizing AS (
-        SELECT coalesce(s.opening_margin_at,checked.cutoff) AS margin_at,vexel_live.margin_requirement(
-          $16,CASE WHEN s.opening_margin_at IS NOT NULL THEN opening.terms ELSE $6 END,
+        SELECT coalesce(s.opening_margin_at,checked.cutoff) AS margin_at,vexel_live.account_margin_requirement(
+          $1,$16,CASE WHEN s.opening_margin_at IS NOT NULL THEN opening.terms ELSE $6 END,
           CASE WHEN s.position_id IS NULL THEN $4::numeric ELSE abs(s.remaining)-$4::numeric END,$20,$7,
-          coalesce(s.opening_margin_at,checked.cutoff)) AS margin
+          coalesce(s.opening_margin_at,checked.cutoff),coalesce(s.open_price,$8::numeric)) AS margin
         FROM checked LEFT JOIN selected s ON true LEFT JOIN vexel_live.trading_versions opening ON opening.id=s.opening_risk_id
       ), original AS (
         SELECT coalesce(($8::numeric-s.open_price)*sign(s.remaining)*$4::numeric*$5::numeric,0) AS pnl,
-          vexel_live.original_commission($9,$4::numeric,$8::numeric) AS fee,
+          vexel_live.account_original_commission($1,$9,$20,$4::numeric,$8::numeric) AS fee,
           -($12::numeric-$11::numeric)*$4::numeric*$5::numeric AS spread,cutoff
         FROM checked LEFT JOIN selected s ON true
       ), converted AS (
@@ -325,7 +326,7 @@ export class LiveExecution {
       }
       return {contractVersion:authority.spec_id,policyVersion:authority.policy_id,entitlementVersion:authority.entitlement_id,
         riskVersion:authority.risk_id,remainingMargin:amounts.margin,realizedPnl:amounts.pnl,commissionAmount:amounts.fee,
-        ...(amounts.marginEvidence.mode==="tiered_lots_v1" ? {marginAt:amounts.marginAt,marginEvidence:amounts.marginEvidence} : {}),
+        ...(amounts.marginEvidence.mode!=="fixed" ? {marginAt:amounts.marginAt,marginEvidence:amounts.marginEvidence} : {}),
         ...(governedFx ? {fxAt:amounts.fxAt,fxEvidence:amounts.fxEvidence} : {})};
     }});
     const prepared=await writer.prepare(client,order,executablePrice,storage);

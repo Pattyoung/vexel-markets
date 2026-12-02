@@ -5,7 +5,8 @@ import { useEffect,useRef,useState,type FormEvent } from "react";
 
 type Account={account_id:string;currency:string;eligible:boolean;balance:string;equity:string|null;free_margin:string|null;used_margin:string;
   accountType:string|null;leverage:number|null;decision:string|null;productPolicyId:string|null};
-type Product={id:string;accountType:string;currencies:string[];leverages:number[]};
+type Product={id:string;accountType:string;currencies:string[];leverages:number[];assetClass?:string;jurisdiction?:string;
+  marginModel?:string;commission?:{method:string;amount:string;currency:string}};
 type Valuation={actualBalance:string;equity:string|null;usedMargin:string|null;freeMargin:string|null;unrealizedPnl:string|null;marginLevel:string|null};
 type RecordRow=Record<string,string>;
 type Device={id:string;current:boolean;accessExpires:string;refreshExpires:string};
@@ -160,6 +161,13 @@ export function StagingPortal({preferredAccount}:{preferredAccount?:string}) {
         <p>Native deposits and withdrawals are unavailable in isolated staging.</p>
       </Panel>
       <Panel title="Create staging account">
+        {products.length>0 && <ul className="grid gap-2 sm:grid-cols-2">{products.map(offer=><li key={offer.id} className="rounded-lg border border-current/15 p-3">
+          <p className="font-semibold">{offer.accountType}</p>
+          <p>{offer.assetClass ?? "Instrument-specific"} · {offer.currencies.join(", ")} · {offer.leverages.map(value=>"1:"+value).join(", ")}</p>
+          <p>{offer.commission ? `Commission ${offer.commission.amount} ${offer.commission.currency} · ${offer.commission.method.replaceAll("_"," ")}`
+            : "Instrument commission applies"}</p>
+          {offer.jurisdiction && <p>Requires current {offer.jurisdiction} classification</p>}
+        </li>)}</ul>}
         {product ? <form className="stack" onSubmit={event=>{
           event.preventDefault();
           const values=Object.fromEntries(new FormData(event.currentTarget)) as Record<string,string>;
@@ -179,7 +187,7 @@ export function StagingPortal({preferredAccount}:{preferredAccount?:string}) {
           <label className="field">Leverage<select name="leverage" key={product.id+"leverage"}>
             {product.leverages.map(value=><option value={value} key={value}>1:{value}</option>)}</select></label>
           <Button disabled={busy} type="submit">Create staging account</Button>
-        </form> : <p>No approved account configuration is available for this customer.</p>}
+        </form> : <p>No approved account configuration is available for this customer. A product may require a current Compliance classification and matching instrument policy.</p>}
       </Panel>
       {id && !records && !failure && <p role="status">Loading account activity…</p>}
       {records && <>

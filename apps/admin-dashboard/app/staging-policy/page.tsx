@@ -72,6 +72,18 @@ export default function StagingPolicyWorkspace(){
       <ul>{accounts.rows.map(row=><li key={row.account_id}>
         <code>{row.account_id}</code> · {row.account_type} · {row.currency} · 1:{row.leverage} · {row.decision ?? "Pending review"}
         <br />Account policy <code>{row.policy_id}</code></li>)}</ul>
+      {accounts.role==="compliance_reviewer" && <form className="grid gap-2" onSubmit={event=>{
+        event.preventDefault();
+        const data=Object.fromEntries(new FormData(event.currentTarget));
+        void request("/jurisdiction",data).then(()=>setStatus("Jurisdiction classification recorded"))
+          .catch(error=>setStatus(error.message));
+      }}>
+        <label>Customer identity ID <input name="customer" required /></label>
+        <label>Approved jurisdiction code <input name="jurisdiction" pattern="[A-Z]{2}" required /></label>
+        <label>Classification evidence <input name="evidence" required /></label>
+        <label>Classification expiry (ISO UTC) <input name="validUntil" required /></label>
+        <button className="rounded border p-2">Record jurisdiction</button>
+      </form>}
       {accounts.role==="compliance_reviewer" && accounts.rows.length>0 && <form className="grid gap-2" onSubmit={event=>{
         event.preventDefault();
         const {account,...data}=Object.fromEntries(new FormData(event.currentTarget));

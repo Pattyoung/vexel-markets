@@ -12,7 +12,7 @@ export async function browserStaging(connectionString:string,origin:string|strin
   fx?:{currency:string;primaryProfit:string;secondaryProfit:string;financingCutoff?:Date;rolloverDelayMs?:number;browserRollover?:boolean;
     functionalPosting?:boolean;exposures?:boolean;maxAgeMs?:number},
   riskOptions?:{reserve?:boolean;portfolioLiquidation?:boolean;currencyExposure?:boolean;tickContract?:boolean;closedPrimary?:boolean;
-    tiered?:boolean;accountPortfolio?:boolean;accountLeverage?:number}){
+    tiered?:boolean;accountPortfolio?:boolean;accountLeverage?:number;maxProductLeverage?:number}){
   const load=createRequire(__filename);
   load("reflect-metadata");
   const stagingTerminal=source ?? (load("../dist/live/staging-http") as {stagingTerminal:typeof StagingTerminal}).stagingTerminal;
@@ -56,7 +56,7 @@ export async function browserStaging(connectionString:string,origin:string|strin
         vexel_live.accounts,vexel_live.instruments,vexel_live.requote_offers,vexel_live.staging_instructions TO ${role};
       GRANT USAGE ON ALL SEQUENCES IN SCHEMA vexel_live TO ${role}`);
     await owner.query(`GRANT INSERT ON vexel_live.accounts,vexel_live.account_books,vexel_live.account_eligibility,
-      vexel_live.staging_account_configurations,vexel_live.staging_account_closures TO ${role}`);
+      vexel_live.staging_account_configurations,vexel_live.staging_account_closures,vexel_live.staging_customer_jurisdictions TO ${role}`);
     const id=(await owner.query("SELECT database_id FROM vexel_live.environment")).rows[0].database_id;
     let token="";
     const financeSubject=randomUUID(),financeToken="test.finance."+randomUUID();
@@ -104,6 +104,7 @@ export async function browserStaging(connectionString:string,origin:string|strin
       const entitlement=await approve(id,"test_entitlement",{...band,purpose:"execution_fixture"});
       const spec=await approve(id,"specification",{...band,method:"linear",contractSize:"100",minLots:"0.1",maxLots:"5",lotStep:"0.1",
         ...(riskOptions?.accountPortfolio ? {quoteCurrency:"USD",portfolioNotionalMultiplier:"1"} : {}),
+        ...(riskOptions?.maxProductLeverage ? {quoteCurrency:currency} : {}),
         ...(riskOptions?.tickContract ? {method:"tick_value_v1",contractSize:"10",priceMultiplier:"25",tickValue:"0.25",
           minimumStopDistance:"0.10",orderTypes:["market","limit","stop","protection"],
           marketWindows:riskOptions.closedPrimary ? [] : [{opens:band.sessionFrom,closes:band.sessionTo}]} : {}),
@@ -123,6 +124,7 @@ export async function browserStaging(connectionString:string,origin:string|strin
         automation:"executable_side_v1",automationMaxAdverse:"0.1",protectionGap:"current_only"});
       await approve(id,"risk",{marginPerLot:"100",maxAccountLots:"5",maxGrossLots:"5",
         ...(riskOptions?.accountLeverage ? {accountLeverage:riskOptions.accountLeverage} : {}),
+        ...(riskOptions?.maxProductLeverage ? {maxProductLeverage:riskOptions.maxProductLeverage} : {}),
         automation:"liquidation_v1",unavailableValuation:"hold",marginCallPercent:"1000",stopOutPercent:"800",
         stagingLiquidation:portfolio && !riskOptions?.portfolioLiquidation ? "disabled" : "enabled",
         ...(riskOptions?.reserve ? {pendingMargin:"reserve_fixed_v1"} : {}),

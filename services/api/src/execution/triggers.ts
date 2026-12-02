@@ -4,7 +4,7 @@ export type InstructionKind="limit"|"stop"|"stop_limit"|"protection";
 export interface TriggerTerms {
   lots?:string;
   trigger?:string; limit?:string; expiresAt?:string;
-  reservedMargin?:string; marginCutoff?:string;
+  reservedMargin?:string; marginCutoff?:string; productMargin?:boolean;
   stopLoss?:string; takeProfit?:string; trail?:string; watermark?:string;
 }
 export function triggerDecision(kind:InstructionKind,side:"buy"|"sell",status:string,terms:TriggerTerms,

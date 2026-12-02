@@ -94,13 +94,35 @@ async function main() {
   let refresh;
   let quoteWork = Promise.resolve();
   try {
-    fixture = await browserStaging(process.env.DATABASE_URL, [terminal, admin], undefined, true, undefined, { reserve: true });
+    fixture = await browserStaging(process.env.DATABASE_URL, [terminal, admin], undefined, true, undefined,
+      { reserve: true, maxProductLeverage:20 });
     const gateway = "http://127.0.0.1:" + fixture.port;
     const base = gateway + "/v1/live/";
     for (const [index, email] of emails.entries()) {
       await api(base, "auth/register", { email, password });
       await api(base, "auth/verify", { token: fixture.challenge(), password });
       await fixture.fund(email, index === 0 ? undefined : { account: randomUUID(), alternate: randomUUID() });
+    }
+    const {rows:customers}=await fixture.owner.query("SELECT identity_id FROM vexel_live.credentials WHERE email=ANY($1)",[emails]);
+    const customerIds=customers.map(row=>row.identity_id);
+    for (const [instrumentId,accountType,leverages] of [
+      [fixture.instrument,"forex-training",[5,10]], [fixture.secondary.instrument,"metals-training",[10,20]],
+    ]) {
+      const route="operations/staging-policy/";
+      const existing=await fixture.owner.query(`SELECT 1 FROM vexel_live.trading_versions WHERE instrument_id=$1
+        AND kind='account_product' AND terms->>'accountType'=$2`,[instrumentId,accountType]);
+      if (existing.rowCount) continue;
+      const reason="Approved fictional acceptance fixture";
+      const proposal=await api(base,route+"propose",{
+        kind:"account_product",instrumentId,reason,effectiveFrom:new Date(Date.now()-1000).toISOString(),
+        effectiveTo:new Date(Date.now()+3500000).toISOString(),
+        terms:{accountType,legalEntity:"staging-fixture",currencies:["USD"],leverages,
+          minimumLeverage:leverages[0],maximumLeverage:leverages.at(-1),maximumAccounts:4,customerIds,
+          marginModel:"notional_v1",maintenanceFraction:"0.5"},
+      },fixture.authorToken);
+      for (const [step,token] of [["review",fixture.reviewerToken],["finance",fixture.financeToken],["activate",fixture.activatorToken]]) {
+        await api(base,route+step,{versionId:proposal.versionId,reason},token);
+      }
     }
 
     // Only explicit, labelled fixture observations enter this database.

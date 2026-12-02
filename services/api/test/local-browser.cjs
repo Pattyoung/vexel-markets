@@ -24,6 +24,16 @@ async function verifyStagingBrowser({channel,password,account,closeAmount,publis
     await page.getByRole("link",{name:"Return to staging portal"}).click();
     await expect(page.getByLabel("Staging trading account")).toHaveValue(account,{timeout:30000});
     await expect(page.getByText(closeAmount,{exact:true}).first()).toBeVisible({timeout:30000});
+    await expect(page.getByText("forex-training",{exact:true})).toBeVisible();
+    await page.getByRole("combobox",{name:/Account type/}).selectOption({label:"forex-training"});
+    await page.getByRole("combobox",{name:/Leverage/}).selectOption("10");
+    const created=page.waitForResponse(response=>response.url().endsWith("/api/staging/accounts") &&
+      response.request().method()==="POST" && response.ok());
+    await page.getByRole("button",{name:"Create staging account"}).click();
+    const {accountId}=await (await created).json();
+    await expect(page.getByLabel("Staging trading account")).toHaveValue(accountId);
+    await expect(page.getByText("Account created. Trading requires separate eligibility approval.")).toBeVisible();
+    await page.getByLabel("Staging trading account").selectOption(account);
     await page.getByRole("button",{name:"Load sessions"}).click();
     await expect(page.getByText(/This session/)).toBeVisible();
     await page.getByLabel("Current password").fill(password);

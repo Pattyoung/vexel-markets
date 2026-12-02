@@ -243,6 +243,21 @@ export class CustomerAuth {
     });
   }
 
+  async sessions(actor:LivePrincipal,access:string) {
+    const {rows}=await this.pool.query(`SELECT id,access_expires AS "accessExpires",refresh_expires AS "refreshExpires",
+      access_digest=$2 AS current FROM vexel_live.sessions WHERE identity_id=$1 AND NOT revoked
+      AND refresh_expires>clock_timestamp() ORDER BY refresh_expires DESC,id LIMIT 100`,[actor.id,digest(access)]);
+    return rows;
+  }
+
+  async revokeSession(actor:LivePrincipal,id:string,correlation:string) {
+    return this.transaction(async client=>{
+      const revoked=await client.query("UPDATE vexel_live.sessions SET revoked=true WHERE id=$1 AND identity_id=$2 AND NOT revoked",[id,actor.id]);
+      if (revoked.rowCount) await this.audit(client,actor.id,"session_revoked",correlation);
+      return Boolean(revoked.rowCount);
+    });
+  }
+
   accessEvent(principal:LivePrincipal,event:string,correlation:string) {
     return this.audit(this.pool,principal.id,event,correlation);
   }

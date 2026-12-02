@@ -1,14 +1,17 @@
 {
   "name": "@vexel/ui",
   "private": true,
-  "engines": { "node": ">=22.13.0 <23" },
+  "engines": {
+    "node": ">=22.13.0 <23"
+  },
   "exports": {
     ".": "./index.ts",
     "./styles.css": "./styles.css",
     "./preview-form": "./preview-form.tsx",
     "./screen-content": "./screen-content.tsx",
     "./demo-proxy": "./demo-proxy.ts",
-    "./demo-workspace": "./demo-workspace.tsx"
+    "./demo-workspace": "./demo-workspace.tsx",
+    "./staging-bridge": "./staging-bridge.ts"
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.2.0",

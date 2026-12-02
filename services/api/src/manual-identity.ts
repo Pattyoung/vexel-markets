@@ -1,4 +1,4 @@
-import { BadRequestException, Body, ConflictException, Controller, Get, NotFoundException, Param, ParseUUIDPipe, Post } from "@nestjs/common";
+import { BadRequestException, Body, ConflictException, Controller, Get, Header, NotFoundException, Param, ParseUUIDPipe, Post } from "@nestjs/common";
 import { IsIn, IsString, Length, MaxLength, Matches } from "class-validator";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -69,6 +69,8 @@ export class ManualIdentityController {
   }
 
   @Roles("operations") @Get("admin/identity/:id/document")
+  @Header("Cache-Control","private, no-store")
+  @Header("X-Content-Type-Options","nosniff")
   document(@Context() ctx: ApiContext,@Param("id",uuid) id:string) {
     return this.db.transaction(async client=>{
       await lockActor(client,ctx.actor);

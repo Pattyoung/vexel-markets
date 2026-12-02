@@ -186,6 +186,14 @@ export class LiveCustomerApi {
         reply(response,200,{environment:"live",providers:await this.market.monitor(),webSocketConnections:this.sockets.clients.size});return true;
       }
       if (actor.role!=="customer") { reply(response,403,{status:"forbidden"});return true; }
+      if (path==="/v1/live/security/sessions" && request.method==="GET") {
+        reply(response,200,{environment:this.environment,sessions:await this.auth.sessions(actor,access)});return true;
+      }
+      const revoke=path.match(/^\/v1\/live\/security\/sessions\/([^/]+)\/revoke$/);
+      if (request.method==="POST" && revoke && uuid.test(revoke[1])) {
+        const revoked=await this.auth.revokeSession(actor,revoke[1],correlation);
+        reply(response,revoked?200:404,{status:revoked?"revoked":"not_found"});return true;
+      }
       if (request.method==="POST" && ["/v1/live/security/mfa/setup","/v1/live/security/mfa/confirm"].includes(path)) {
         let body:Body;
         try { body=await read(request); } catch { reply(response,400,{status:"invalid_body"});return true; }
@@ -198,7 +206,7 @@ export class LiveCustomerApi {
       }
       if (path==="/v1/live/profile" && request.method==="GET") {
         const {rows:[profile]}=await this.pool.query("SELECT email,verified FROM vexel_live.credentials WHERE identity_id=$1",[actor.id]);
-        reply(response,200,{environment:"live",profile:{id:actor.id,...profile}});return true;
+        reply(response,200,{environment:this.environment,profile:{id:actor.id,...profile}});return true;
       }
       if (path==="/v1/live/accounts" && request.method==="GET") {
         reply(response,200,{environment:this.environment,accounts:await this.accounts(actor.id)});return true;

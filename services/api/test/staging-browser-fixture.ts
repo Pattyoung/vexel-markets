@@ -64,7 +64,7 @@ export async function browserStaging(connectionString:string,origin:string|strin
     const auth=new CustomerAuth(runtime,async(_email,_purpose,code)=>{token=code;},async credential=>{
       const subject=staff.get(credential);
       return subject ? {issuer:"staging-test-staff",subject,staffOnly:true} : undefined;
-    });
+    },randomBytes(32));
     await owner.query("INSERT INTO vexel_live.identities(id,issuer,subject,role) VALUES($1,'staging-test-staff',$1::uuid::text,'finance')",
       [financeSubject]);
     await owner.query("INSERT INTO vexel_live.identities(id,issuer,subject,role) VALUES($1,'staging-test-staff',$1::uuid::text,'operations')",

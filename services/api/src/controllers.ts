@@ -85,7 +85,9 @@ export class AdminController {
   users() { return this.admin.users(); }
 
   @Roles("operations") @Get("customers")
-  customers() { return this.admin.customers(); }
+  customers(@Query("search") search?:string,@Query("before",new ParseUUIDPipe({version:"4",optional:true})) before?:string) {
+    return this.admin.customers(typeof search==="string" ? search.trim().slice(0,120) : "",before);
+  }
 
   @Roles("operations") @Get("accounts")
   accounts() { return this.admin.accounts(); }

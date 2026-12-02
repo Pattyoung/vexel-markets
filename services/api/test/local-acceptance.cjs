@@ -158,6 +158,14 @@ async function main() {
         "SELECT (SELECT count(*)::int FROM vexel_live.fills) AS fills, (SELECT count(*)::int FROM vexel_live.terminal_events WHERE kind='valuation' AND evidence->>'reconciled'='true') AS reconciled");
       if (counts.fills !== 1 || counts.reconciled !== 1) throw new Error("Expected one committed and reconciled staging fill");
       console.log("Verified one reconciled PostgreSQL fill through the terminal proxy after replaying an identical request.");
+      await require("./local-browser.cjs").verifyStagingBrowser({
+        channel:process.env.PLAYWRIGHT_CHANNEL,password,account:fixture.account,closeAmount:"999.4",
+        publish:()=>publish("100","100.02"),
+      });
+      const {rows:[closed]}=await fixture.owner.query(`SELECT count(*)::int AS fills,
+        (SELECT count(*)::int FROM vexel_live.terminal_events WHERE kind='valuation' AND evidence->>'reconciled'='true') AS reconciled
+        FROM vexel_live.fills`);
+      if (closed.fills!==2 || closed.reconciled!==2) throw new Error("Expected two reconciled staging fills after browser closure");
       await require("./local-browser.cjs").verifyDemoBrowser({
         databaseUrl: process.env.DATABASE_URL, invitation: process.env.DEMO_INVITATION_CODE, password,
         artifactDirectory: path.join(root, "test-results", "local-acceptance"), channel: process.env.PLAYWRIGHT_CHANNEL,

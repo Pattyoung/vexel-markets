@@ -22,12 +22,17 @@ export class AdminService {
     return { mode: "demo", users: rows };
   }
 
-  async customers() {
+  async customers(search="",before?:string) {
     const { rows } = await this.db.pool.query(
-      `SELECT c.id,c.user_id AS "userId",u.display_name AS "displayName",c.status,c.created_at AS "createdAt"
-       FROM vexel.customers c JOIN vexel.users u ON u.id=c.user_id ORDER BY c.created_at DESC,c.id DESC LIMIT 100`,
+        `SELECT c.id,c.user_id AS "userId",u.display_name AS "displayName",u.email,c.status,c.created_at AS "createdAt"
+         FROM vexel.customers c JOIN vexel.users u ON u.id=c.user_id
+         WHERE ($1='' OR strpos(lower(u.display_name),lower($1))>0 OR strpos(lower(u.email),lower($1))>0
+           OR c.id::text=$1 OR u.id::text=$1 OR c.status=$1)
+           AND ($2::uuid IS NULL OR (c.created_at,c.id)<(SELECT created_at,id FROM vexel.customers WHERE id=$2))
+         ORDER BY c.created_at DESC,c.id DESC LIMIT 51`,[search,before ?? null],
     );
-    return { mode: "demo", customers: rows };
+    const customers=rows.slice(0,50);
+    return { mode: "demo", customers,nextCursor:rows.length>50 ? customers.at(-1)?.id : null };
   }
 
   async accounts() {

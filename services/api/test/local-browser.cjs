@@ -1,6 +1,50 @@
 const { mkdir } = require("node:fs/promises");
 const { chromium, expect } = require("@playwright/test");
 const { Pool } = require("pg");
+const { Secret,TOTP } = require("otpauth");
+
+async function verifyStagingBrowser({channel,password,account,closeAmount,publish}) {
+  const browser=await chromium.launch({channel});
+  try {
+    const page=await browser.newPage();
+    page.setDefaultTimeout(30000);
+    await page.goto("http://localhost:3101/staging");
+    await page.getByLabel("Email",{exact:true}).fill("taylor@example.test");
+    await page.getByLabel("Password",{exact:true}).fill(password);
+    await page.getByRole("button",{name:"Continue",exact:true}).click();
+    await expect(page.getByText("Email verified",{exact:false})).toBeVisible({timeout:30000});
+    await expect(page.getByLabel("Staging trading account")).toHaveValue(account);
+    await expect(page.getByRole("row").filter({hasText:/0\.1/}).first()).toBeVisible();
+    await publish();
+    await page.getByRole("link",{name:"Trade this staging account"}).click();
+    await expect(page.getByLabel("Trading account")).toHaveValue(account,{timeout:30000});
+    await page.getByRole("button",{name:"Close position",exact:true}).click();
+    await page.getByRole("button",{name:"Confirm test close"}).click();
+    await expect(page.getByText("Staging fill committed")).toBeVisible({timeout:30000});
+    await page.getByRole("link",{name:"Return to staging portal"}).click();
+    await expect(page.getByLabel("Staging trading account")).toHaveValue(account,{timeout:30000});
+    await expect(page.getByText(closeAmount,{exact:true}).first()).toBeVisible({timeout:30000});
+    await page.getByRole("button",{name:"Load sessions"}).click();
+    await expect(page.getByText(/This session/)).toBeVisible();
+    await page.getByLabel("Current password").fill(password);
+    const setup=page.waitForResponse(response=>response.url().endsWith("/security/mfa/setup") && response.ok());
+    await page.getByRole("button",{name:"Set up authenticator"}).click();
+    const {otpUri}=await (await setup).json();
+    const generator=new TOTP({secret:Secret.fromBase32(new URL(otpUri).searchParams.get("secret")),period:30,digits:6});
+    await page.getByLabel("Confirmation code").fill(generator.generate({timestamp:Date.now()-30000}));
+    await page.getByRole("button",{name:"Confirm authenticator"}).click();
+    await expect(page.getByText("Authenticator enabled. Sign in again.")).toBeVisible({timeout:30000});
+    await page.getByLabel("Email",{exact:true}).fill("taylor@example.test");
+    await page.getByLabel("Password",{exact:true}).fill(password);
+    await page.getByLabel("Authenticator code",{exact:true}).fill(generator.generate());
+    await page.getByRole("button",{name:"Continue",exact:true}).click();
+    await expect(page.getByLabel("Staging trading account")).toHaveValue(account,{timeout:30000});
+    await page.getByRole("button",{name:"Sign out of staging"}).click();
+    await expect(page.getByLabel("Email",{exact:true})).toBeVisible();
+    await page.goto("http://localhost:3102/live?account="+account);
+    await expect(page.getByRole("button",{name:"Continue"})).toBeVisible({timeout:30000});
+  } finally {await browser.close();}
+}
 
 async function verifyDemoBrowser({ databaseUrl, invitation, password, artifactDirectory, channel, staffEmail, staffOtp }) {
   const pool = new Pool({ connectionString: databaseUrl });
@@ -100,4 +144,4 @@ async function verifyDemoBrowser({ databaseUrl, invitation, password, artifactDi
   }
 }
 
-module.exports = { verifyDemoBrowser };
+module.exports = { verifyDemoBrowser,verifyStagingBrowser };

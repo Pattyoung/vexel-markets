@@ -3,7 +3,14 @@
 import { useEffect,useRef,useState,type FormEvent } from "react";
 import { MarketChart,type Bar } from "./market-chart";
 
-type Session={accessToken:string;refreshToken:string;expiresIn:number};
+type Session={accessToken:string;refreshToken?:string;expiresIn:number};
+
+async function stagingAuth<T>(path:string,body:Record<string,string>):Promise<T> {
+  const response=await fetch("/api/staging/"+path,{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify(body),cache:"no-store"});
+  if (!response.ok) throw new Error("Staging authentication request failed");
+  return response.json();
+}
 type Account={account_id:string;currency:string;eligible:boolean;balance:string;equity:string|null;used_margin:string;free_margin:string|null};
 type Price={bid:string;ask:string;provider?:string;validUntil?:string};
 type TestQuote=Price & {quoteId:string;instrumentId:string;spread:string;referenceBid:string;referenceAsk:string;priceOrigin:"test_fixture";validUntil:string};
@@ -65,8 +72,9 @@ async function liveRequest<T>(path:string,access?:string,body?:Record<string,str
   return response.json();
 }
 
-export function LiveTerminal(){
+export function LiveTerminal({sharedStaging=false,initialAccount=""}:{sharedStaging?:boolean;initialAccount?:string}){
   const [session,setSession]=useState<Session>();
+  const [resuming,setResuming]=useState(sharedStaging);
   const [snapshot,setSnapshot]=useState<Snapshot>();
   const [accountId,setAccountId]=useState("");
   const [instrumentId,setInstrumentId]=useState("");
@@ -107,6 +115,15 @@ export function LiveTerminal(){
   const spec=instrument?.specification;
 
   useEffect(()=>{
+    if (!sharedStaging) return;
+    const controller=new AbortController();
+    void fetch("/api/staging/session",{cache:"no-store",signal:controller.signal})
+      .then(async response=>{if (response.ok) setSession(await response.json());})
+      .catch(()=>{}).finally(()=>{if (!controller.signal.aborted) setResuming(false);});
+    return ()=>controller.abort();
+  },[sharedStaging]);
+
+  useEffect(()=>{
     if (!session) return;
     let active=true,socket:WebSocket|undefined,retry:ReturnType<typeof setTimeout>|undefined;
     let sequence=-1n;
@@ -125,7 +142,10 @@ export function LiveTerminal(){
           if (next<sequence) return;
           sequence=next;
           setSnapshot(update);setConnection("Connected");
-          if (!accountId && update.accounts.length) setAccountId(update.accounts[0].account_id);
+          if (!accountId && update.accounts.length) {
+            const preferred=update.accounts.find(row=>row.account_id===initialAccount && row.eligible);
+            setAccountId((preferred ?? update.accounts.find(row=>row.eligible) ?? update.accounts[0]).account_id);
+          }
         } catch {setConnection("Invalid stream update");}
       };
       socket.onclose=event=>{
@@ -136,19 +156,25 @@ export function LiveTerminal(){
     };
     connect();
     return ()=>{active=false;socket?.close();clearTimeout(retry);};
-  },[session,accountId]);
+  },[session,accountId,initialAccount]);
 
   useEffect(()=>{
     if (!session) return;
     let active=true;
     const renew=setTimeout(async()=>{
       try {
-        const next=await liveRequest<Session>("auth/refresh",undefined,{refreshToken:session.refreshToken});
+        const rotateShared=async()=>{
+          const response=await fetch("/api/staging/session",{cache:"no-store"});
+          const current=response.ok ? await response.json() as Session : undefined;
+          return current && current.accessToken!==session.accessToken ? current : stagingAuth<Session>("auth/refresh",{});
+        };
+        const next=sharedStaging ? await (navigator.locks ? navigator.locks.request("vexel-staging-refresh",rotateShared) : rotateShared()) :
+          await liveRequest<Session>("auth/refresh",undefined,{refreshToken:session.refreshToken ?? ""});
         if (active) setSession(next);
       } catch {if (active) {setSession(undefined);setSnapshot(undefined);setConnection("Session expired");}}
     },Math.max(1,session.expiresIn-30)*1000);
     return ()=>{active=false;clearTimeout(renew);};
-  },[session]);
+  },[session,sharedStaging]);
 
   const selectedInstrument=instrument?.id;
   const displayQuote=quote?.quoteId;
@@ -184,8 +210,10 @@ export function LiveTerminal(){
     const form=new FormData(event.currentTarget);
     const action=String(form.get("action") ?? "login");
     try {
-      const result=await liveRequest<Session>("auth/"+action,undefined,{email:String(form.get("email") ?? ""),
-        password:String(form.get("password") ?? ""),token:String(form.get("token") ?? ""),otp:String(form.get("otp") ?? "")});
+      const credentials={email:String(form.get("email") ?? ""),password:String(form.get("password") ?? ""),
+        token:String(form.get("token") ?? ""),otp:String(form.get("otp") ?? "")};
+      const result=sharedStaging ? await stagingAuth<Session>("auth/"+action,credentials) :
+        await liveRequest<Session>("auth/"+action,undefined,credentials);
       if (action==="login") setSession(result);
       else setMessage(action==="verify" || action==="reset-confirm" ? "Confirmed. You can sign in." : "Check your email if the request applies to your account.");
     } catch {setMessage("The request could not be completed. Check your details and try again.");}
@@ -220,7 +248,7 @@ export function LiveTerminal(){
 
   async function logout(){
     if (!session) return;
-    try {await liveRequest("auth/logout",session.accessToken,{});}
+    try {if (sharedStaging) await stagingAuth("auth/logout",{});else await liveRequest("auth/logout",session.accessToken,{});}
     catch {setMessage("The server could not confirm logout. Local credentials have been cleared.");}
     finally {setSession(undefined);setAccountId("");setSnapshot(undefined);setPinned(undefined);setClosing(undefined);pending.current=undefined;setConnection("Signed out");}
   }
@@ -232,9 +260,10 @@ export function LiveTerminal(){
   const valuation=detail?.valuation;
   return <section className="terminal-main space-y-4">
     <h1>Live account terminal</h1>
+    {sharedStaging && <a className="action" href={"http://localhost:3101/staging"+(account ? "?account="+account.account_id : "")}>Return to staging portal</a>}
     <p role="status">{connection}</p>
     <p>{staging ? "Isolated staging · Test fixtures · No real money" : "Trading unavailable. Displayed reference and indicative prices are read-only."}</p>
-    {!session ? <form onSubmit={authenticate} className="panel grid max-w-lg gap-3 p-4">
+    {resuming ? <p>Checking staging session…</p> : !session ? <form onSubmit={authenticate} className="panel grid max-w-lg gap-3 p-4">
       <label>Action <select name="action" defaultValue="login"><option value="login">Sign in</option><option value="register">Register</option>
         <option value="verify">Verify email</option><option value="reset">Request password reset</option><option value="reset-confirm">Set new password</option></select></label>
       <label>Email <input name="email" type="email" autoComplete="username" /></label>

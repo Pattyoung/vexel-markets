@@ -1,5 +1,6 @@
 import { Button, Frame, type Screen } from "@vexel/ui";
 import { CustomerWorkspace } from "@vexel/ui/demo-workspace";
+import { stagingBridgeEnabled } from "@vexel/ui/staging-bridge";
 import { groups } from "../lib/screens";
 
 const terminal = process.env.NEXT_PUBLIC_TERMINAL_URL ?? "http://localhost:3102";
@@ -13,7 +14,8 @@ export function ScreenPage({ screen, current }: { screen: Screen; current: strin
       <p className="fine">ISOLATED TEST ENVIRONMENT</p>
       <h2 id="staging-trading" className="text-lg font-semibold">Staging trading</h2>
       <p className="mb-4">Place test orders with staging credentials and test funds. Your demo portal account stays separate. Real-money trading is disabled.</p>
-      <Button asChild><a href={stagingTerminal} target="_blank" rel="noopener">Open staging terminal (new tab)</a></Button>
+      {stagingBridgeEnabled() && <Button asChild><a href="/staging">View staging accounts</a></Button>}
+      <Button asChild variant="outline"><a href={stagingTerminal} target="_blank" rel="noopener">Open staging terminal (new tab)</a></Button>
     </section>}
     {current === "/" && <div className="flow section-gap"><Button asChild variant="outline"><a href={terminal}>Open demo terminal</a></Button><Button asChild variant="outline"><a href="/account-overview">View demo account</a></Button></div>}
     <div className="section-gap"><CustomerWorkspace page={current} /></div>

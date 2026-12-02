@@ -425,11 +425,15 @@ const adminViews: Record<string, { path: string; keys: string[] }> = {
 export function AdminWorkspace({ page }: { page: string }) {
   const [filter, setFilter] = useState("");
   const [customerSearch,setCustomerSearch]=useState("");
+  const [customerQuery,setCustomerQuery]=useState("");
+  const [customerCursor,setCustomerCursor]=useState("");
   const [sessionError, setSessionError] = useState("");
   const authority = page === "/pricing";
   const positions = page === "/positions" || page === "/internal-dealing-book";
   const view = Object.hasOwn(adminViews, page) ? adminViews[page] : adminViews["/"];
-  const path = authority && filter ? `admin/trading-authority/instruments/${encodeURIComponent(filter)}` : positions && filter ? `admin/dealing/instruments/${encodeURIComponent(filter)}/${page === "/positions" ? "positions" : "history"}` : view.path;
+  const path = page==="/customers" ? view.path+"?"+new URLSearchParams({search:customerQuery,
+    ...(customerCursor ? {before:customerCursor} : {})})
+    : authority && filter ? `admin/trading-authority/instruments/${encodeURIComponent(filter)}` : positions && filter ? `admin/dealing/instruments/${encodeURIComponent(filter)}/${page === "/positions" ? "positions" : "history"}` : view.path;
   const { data, reload } = useData(path);
   const treasury = useData(page === "/deposits-and-withdrawals" ? "admin/crypto/withdrawals" : "");
   const deposits=useData(page==="/deposits-and-withdrawals" ? "admin/crypto/deposits" : "");
@@ -442,8 +446,15 @@ export function AdminWorkspace({ page }: { page: string }) {
       void request("auth/logout", {}).then(reload, error => setSessionError(error.message));
     }}>Sign out</Button></div>
     {sessionError && <State title={sessionError} error />}
-    {page==="/customers" && <label className="field">Search loaded customers<input value={customerSearch}
-      onChange={event=>setCustomerSearch(event.target.value)} /></label>}
+    {page==="/customers" && <form className="flow" onSubmit={event=>{
+      event.preventDefault();setCustomerQuery(customerSearch.trim());setCustomerCursor("");
+    }}><label className="field">Search customers<input value={customerSearch} maxLength={120}
+      onChange={event=>setCustomerSearch(event.target.value)} /></label>
+      <Button type="submit">Search</Button>
+      {customerCursor && <Button type="button" variant="outline" onClick={()=>setCustomerCursor("")}>First page</Button>}
+      {typeof data.value?.nextCursor==="string" && <Button type="button" variant="outline"
+        onClick={()=>setCustomerCursor(String(data.value?.nextCursor))}>Next page</Button>}
+    </form>}
     {page==="/accounts" && data.value && <Panel title="Account restrictions">
       <ActionForm label="Record account status" fields={[{name:"id",label:"Account ID"},
         {name:"status",label:"Status (active or restricted)",pattern:"active|restricted"},{name:"reason",label:"Reason"}]}
@@ -519,8 +530,7 @@ export function AdminWorkspace({ page }: { page: string }) {
     }} /></Panel>}
     <Readout data={data}>{value => <>
       {keyList.length ? keyList.map(key => <Panel title={key === "rows" ? "Demo records" : key} key={key}>
-        <Records label={key} rows={rowsFrom(value,key).filter(row=>key!=="customers" ||
-          [row.id,row.userId,row.displayName,row.status].some(field=>show(field).toLowerCase().includes(customerSearch.trim().toLowerCase())))} />
+        <Records label={key} rows={rowsFrom(value,key)} />
       </Panel>) : <Panel title="Demo reconciliation"><Records label="Reconciliation" rows={[value]} /></Panel>}
       {value.valuation !== undefined && <p className="fine">Monetary valuation requires an approved policy.</p>}
       {page === "/risk" && <p className="fine">Rule alerts and enforcement await approved risk policy. Feed alerts are available in Market data.</p>}

@@ -8,7 +8,7 @@ function allowed(mode: Mode, method: string, path: string) {
   if (mode === "customer" && path==="auth/change-password") return method==="POST";
   if (mode === "customer" && path==="identity/verification") return method==="GET" || method==="POST";
   if (mode === "staff" && /^admin\/identity(?:\/[^/]+\/document)?$/.test(path)) return method==="GET";
-  if (mode === "staff" && /^admin\/identity\/[\da-f-]+\/review$/.test(path)) return method==="POST";
+  if (mode === "staff" && /^admin\/identity\/[\da-f-]+\/(review|delete-expired)$/.test(path)) return method==="POST";
   if (mode === "staff" && /^admin\/(users|customers|accounts)\/[\da-f-]+\/status$/.test(path)) return method==="PATCH";
   if (mode === "staff" && path==="admin/trade-automation") return method==="GET";
   if (mode === "customer" && /^accounts\/[\da-f-]+\/automation(?:\/|$)/.test(path)) {

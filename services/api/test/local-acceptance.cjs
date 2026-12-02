@@ -117,6 +117,7 @@ async function main() {
       ...process.env, API_PORT: "3200", DEMO_STAFF_EMAIL: "ops@example.test",
       DEMO_STAFF_PASSWORD: password, DEMO_STAFF_TOTP_SECRET: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
       DEMO_STAFF_ROLE: "operations",
+      VEXEL_LOCAL_DOCUMENT_SCANNER:"fixture",VEXEL_LOCAL_DOCUMENT_RETENTION_DAYS:"7",
     };
     if (await start(path.resolve("dist/migrate.js"), [], __dirname + "/..", demoEnv)) throw new Error("Demo migration failed");
     if (await start(path.resolve("dist/staff.js"), [], __dirname + "/..", demoEnv)) throw new Error("Demo staff bootstrap failed");

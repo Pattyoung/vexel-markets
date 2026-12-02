@@ -5,13 +5,17 @@ import type { PoolClient } from "pg";
 import { Roles } from "./auth";
 import { Context, type ApiContext } from "./context";
 import { audit, Database, lockActor } from "./database";
+import { LocalIdentityDocumentScanner,LocalIdentityDocumentStorage } from "./identity-documents";
 
 const uuid = new ParseUUIDPipe({ version: "4" });
 const statusQuery = `SELECT s.id,s.submitted_at AS "submittedAt",coalesce(r.decision,'pending_review') AS status,
-  r.feedback,r.reviewed_at AS "reviewedAt" FROM vexel.identity_submissions s
+  r.feedback,r.reviewed_at AS "reviewedAt",coalesce(d.outcome,'legacy_unscanned') AS "documentStatus"
+  FROM vexel.identity_submissions s
+  LEFT JOIN LATERAL (SELECT outcome FROM vexel.identity_document_events e WHERE e.submission_id=s.id ORDER BY id DESC LIMIT 1) d ON true
   LEFT JOIN vexel.identity_reviews r ON r.submission_id=s.id`;
 
 class IdentitySubmission {
+  @IsIn(["application/pdf"]) contentType!:string;
   @IsString() @MaxLength(349528) @Matches(/^[a-zA-Z0-9+/]+={0,2}$/) document!: string;
 }
 
@@ -29,6 +33,8 @@ export async function requireWithdrawalIdentity(client: PoolClient, actor: strin
 
 @Controller()
 export class ManualIdentityController {
+  private readonly storage=new LocalIdentityDocumentStorage();
+  private readonly scanner=new LocalIdentityDocumentScanner();
   constructor(private readonly db: Database) {}
 
   @Roles("customer") @Get("identity/verification")
@@ -39,24 +45,35 @@ export class ManualIdentityController {
   }
 
   @Roles("customer") @Post("identity/verification")
-  submit(@Context() ctx: ApiContext,@Body() input: IdentitySubmission) {
+  async submit(@Context() ctx: ApiContext,@Body() input: IdentitySubmission) {
     const document = Buffer.from(input.document,"base64");
     if (document.length>262144 || document.toString("base64")!==input.document || document.subarray(0,5).toString()!=="%PDF-") {
       throw new BadRequestException("Use a fictional test PDF up to 256 KiB");
     }
-    return this.db.transaction(async client=>{
+    const days=Number(process.env.VEXEL_LOCAL_DOCUMENT_RETENTION_DAYS);
+    if (!Number.isSafeInteger(days) || days<1 || days>365) throw new ConflictException("Local document retention is not configured");
+    const id=await this.db.transaction(async client=>{
       await lockActor(client,ctx.actor);
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,74131406))",[ctx.actor.id]);
       const { rows:[latest] } = await client.query(statusQuery +
         " WHERE s.customer_actor=$1 ORDER BY s.submitted_at DESC,s.id DESC LIMIT 1",[ctx.actor.id]);
-      if (latest && !["rejected","more_information"].includes(latest.status)) {
+      if (latest && !["rejected","more_information"].includes(latest.status)
+        && !(latest.status==="pending_review" && ["scanner_unavailable","rejected","expired_deleted","legacy_unscanned"].includes(latest.documentStatus))) {
         throw new ConflictException("A submission is already pending or approved");
       }
       const id=randomUUID();
-      await client.query("INSERT INTO vexel.identity_submissions(id,customer_actor,document) VALUES($1,$2,$3)",[id,ctx.actor.id,document]);
+      await client.query("INSERT INTO vexel.identity_submissions(id,customer_actor) VALUES($1,$2)",[id,ctx.actor.id]);
+      await this.storage.put(client,id,document,days);
+      await client.query("INSERT INTO vexel.identity_document_events(submission_id,outcome) VALUES($1,'quarantined')",[id]);
       await audit(client,ctx.actor.id,"identity.submitted","identity_submission",id,ctx.correlation,{previousSubmission:latest?.id});
-      return {id,status:"pending_review",mode:"demo"};
+      return id;
     });
+    const documentStatus=await this.scanner.scan(document).catch(()=>"scanner_unavailable" as const);
+    await this.db.transaction(async client=>{
+      await client.query("INSERT INTO vexel.identity_document_events(submission_id,outcome) VALUES($1,$2)",[id,documentStatus]);
+      await audit(client,ctx.actor.id,"identity.scan_recorded","identity_submission",id,ctx.correlation,{documentStatus});
+    });
+    return {id,status:"pending_review",documentStatus,mode:"demo"};
   }
 
   @Roles("operations") @Get("admin/identity")
@@ -74,10 +91,11 @@ export class ManualIdentityController {
   document(@Context() ctx: ApiContext,@Param("id",uuid) id:string) {
     return this.db.transaction(async client=>{
       await lockActor(client,ctx.actor);
-      const {rows:[row]}=await client.query("SELECT document FROM vexel.identity_submissions WHERE id=$1",[id]);
-      if (!row) throw new NotFoundException("Submission unavailable");
+      const {rows:[row]}=await client.query(statusQuery+" WHERE s.id=$1",[id]);
+      const payload=row?.documentStatus==="clean_fixture" ? await this.storage.read(client,id) : undefined;
+      if (!payload) throw new NotFoundException("Submission unavailable");
       await audit(client,ctx.actor.id,"identity.document_accessed","identity_submission",id,ctx.correlation,{});
-      return {document:row.document.toString("base64"),mode:"demo"};
+      return {document:payload.toString("base64"),mode:"demo"};
     });
   }
 
@@ -90,11 +108,26 @@ export class ManualIdentityController {
       const {rows:[row]}=await client.query("SELECT customer_actor FROM vexel.identity_submissions WHERE id=$1",[id]);
       if (!row || row.customer_actor===ctx.actor.id) throw new NotFoundException("Submission unavailable");
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,74131406))",[row.customer_actor]);
+      const {rows:[latest]}=await client.query(statusQuery+
+        " WHERE s.customer_actor=$1 ORDER BY s.submitted_at DESC,s.id DESC LIMIT 1",[row.customer_actor]);
+      if (latest?.id!==id || latest.documentStatus!=="clean_fixture" || !await this.storage.read(client,id))
+        throw new ConflictException("Only the current, scanned submission may be reviewed");
       const inserted=await client.query(`INSERT INTO vexel.identity_reviews(submission_id,reviewer,decision,feedback)
         VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,[id,ctx.actor.id,input.decision,feedback]);
       if (!inserted.rowCount) throw new ConflictException("Submission already reviewed");
       await audit(client,ctx.actor.id,"identity.reviewed","identity_submission",id,ctx.correlation,{decision:input.decision});
       return {id,status:input.decision,mode:"demo"};
+    });
+  }
+
+  @Roles("operations") @Post("admin/identity/:id/delete-expired")
+  deleteExpired(@Context() ctx:ApiContext,@Param("id",uuid) id:string) {
+    return this.db.transaction(async client=>{
+      await lockActor(client,ctx.actor);
+      if (!await this.storage.deleteExpired(client,id)) throw new ConflictException("No expired document is eligible for deletion");
+      await client.query("INSERT INTO vexel.identity_document_events(submission_id,outcome) VALUES($1,'expired_deleted')",[id]);
+      await audit(client,ctx.actor.id,"identity.expired_document_deleted","identity_submission",id,ctx.correlation,{});
+      return {id,status:"deleted",mode:"demo"};
     });
   }
 }

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { atoms } from "../market/pricing";
+import { validAccountProduct } from "./staging-accounts";
 
 export const staffPolicyRoles:Record<string,string>={propose:"policy_author",review:"policy_reviewer",
   reject:"policy_reviewer",return:"policy_reviewer",finance:"finance",activate:"policy_activator",retire:"policy_activator"};
@@ -41,13 +42,13 @@ export class StagingPolicy {
       await client.query("BEGIN");
       if (action==="propose") {
         const {kind,instrumentId,accountId,terms,effectiveFrom,effectiveTo}=body;
-        if (!["risk","specification","account_risk","history_rights"].includes(text(kind)) || !uuid.test(text(instrumentId)) || !object(terms)
+        if (!["risk","specification","account_risk","history_rights","account_product"].includes(text(kind)) || !uuid.test(text(instrumentId)) || !object(terms)
           || (kind==="account_risk" && !uuid.test(text(accountId)))
           || !iso.test(text(effectiveFrom)) || !iso.test(text(effectiveTo))
           || !(Date.parse(text(effectiveTo))>Date.parse(text(effectiveFrom)))) {
           await client.query("ROLLBACK");return {status:"invalid_request",reason:"invalid_proposal"};
         }
-        const {rows:[validation]}=kind==="specification"
+        const {rows:[validation]}=kind==="account_product" ? {rows:[{valid:validAccountProduct(terms)}]} : kind==="specification"
           ? await client.query("SELECT vexel_live.contract_multiplier($1) IS NOT NULL AS valid",[terms])
           : kind==="account_risk" ? await client.query("SELECT vexel_live.portfolio_band_requirement($1,1,2) IS NOT NULL AS valid",[terms])
           : kind==="history_rights" ? {rows:[{valid:uuid.test(text(terms.permissionId)) && text(terms.evidenceReference).trim().length>0
@@ -56,7 +57,7 @@ export class StagingPolicy {
           : await client.query(`SELECT vexel_live.margin_requirement($1,$2,1,$3,2,statement_timestamp()) IS NOT NULL AS valid`,
             [version,terms,object(terms.margin) ? text(terms.margin.currency) : "USD"]);
         const pricing=object(terms.pricing) ? terms.pricing : {};
-        const specificationValid=kind==="history_rights" ? true :
+        const specificationValid=kind==="history_rights" || kind==="account_product" ? true :
           kind==="account_risk" ? [terms.maxGross,terms.maxNet,terms.maxInstrumentShare,terms.maxAssetClassShare].every(atoms)
           && [terms.maxInstrumentShare,terms.maxAssetClassShare].every(value=>atoms(value)!<=atoms("1")!)
           : kind==="risk" ? [terms.maxAccountLots,terms.maxGrossLots].every(atoms)

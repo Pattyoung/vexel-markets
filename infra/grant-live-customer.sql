@@ -23,3 +23,4 @@ GRANT SELECT,INSERT,UPDATE ON vexel_live.reference_heads TO vexel_live_feed;
 GRANT SELECT,INSERT ON vexel_live.provider_observations TO vexel_live_feed;
 GRANT INSERT ON vexel_live.provider_events TO vexel_live_feed;
 GRANT USAGE ON SEQUENCE vexel_live.provider_observations_id_seq,vexel_live.provider_events_id_seq TO vexel_live_feed;
+GRANT SELECT ON vexel_live.staging_account_configurations TO vexel_live_runtime;

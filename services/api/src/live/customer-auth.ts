@@ -9,6 +9,8 @@ const digest=(value:string)=>createHash("sha256").update(value).digest("hex");
 const validToken=(value:string)=>/^[A-Za-z0-9_-]{43}$/.test(value);
 const validEmail=(value:string)=>value.length<=254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 const validPassword=(value:string)=>value.length>=12 && value.length<=128;
+const validRecovery=(value:string)=>/^[a-f0-9]{32}$/.test(value);
+const makeRecoveryCodes=()=>Array.from({length:10},()=>randomBytes(16).toString("hex"));
 export type DeliverChallenge=(email:string,purpose:"verify"|"reset",token:string)=>Promise<void>;
 export type VerifyExternalIdentity=(token:string)=>Promise<{issuer:string;subject:string;staffOnly?:boolean}|undefined>;
 export type LivePrincipal={id:string;role:string};
@@ -153,18 +155,80 @@ export class CustomerAuth {
   }
 
   async confirmMfa(actor:LivePrincipal,code:string,correlation:string) {
-    if (!this.mfaKey || !/^\d{6}$/.test(code) || !await this.allow("mfa-confirm:"+actor.id,10)) return false;
+    if (!this.mfaKey || !/^\d{6}$/.test(code) || !await this.allow("mfa-confirm:"+actor.id,10)) return;
     return this.transaction(async client=>{
       const {rows:[row]}=await client.query(`SELECT email,mfa_pending FROM vexel_live.credentials
         WHERE identity_id=$1 AND mfa_secret IS NULL AND mfa_pending_until>clock_timestamp() FOR UPDATE`,[actor.id]);
       const timestamp=Date.now();
       const offset=row?.mfa_pending ? this.totp(row.email,this.open(row.mfa_pending)).validate({token:code,window:1,timestamp}) : null;
-      if (offset===null) return false;
-      await client.query(`UPDATE vexel_live.credentials SET mfa_secret=mfa_pending,mfa_pending=NULL,mfa_pending_until=NULL,last_mfa_step=$2
-        WHERE identity_id=$1`,[actor.id,Math.floor(timestamp/30000)+offset]);
+      if (offset===null) return;
+      const recoveryCodes=makeRecoveryCodes();
+      await client.query(`UPDATE vexel_live.credentials SET mfa_secret=mfa_pending,mfa_pending=NULL,mfa_pending_until=NULL,
+        last_mfa_step=$2,recovery_digests=$3 WHERE identity_id=$1`,
+      [actor.id,Math.floor(timestamp/30000)+offset,recoveryCodes.map(digest)]);
       await client.query("UPDATE vexel_live.sessions SET revoked=true WHERE identity_id=$1",[actor.id]);
       await this.audit(client,actor.id,"mfa_enabled",correlation);
-      return true;
+      return {recoveryCodes};
+    });
+  }
+
+  async recoverMfa(email:string,password:string,recoveryCode:string,otp:string,correlation:string) {
+    email=email.toLowerCase();
+    if (!this.mfaKey || !validEmail(email) || !validPassword(password) || !validRecovery(recoveryCode)
+      || !await this.allow("mfa-recovery:"+email,5)) return;
+    return this.transaction(async client=>{
+      const {rows:[credential]}=await client.query(`SELECT c.* FROM vexel_live.credentials c JOIN vexel_live.identities i
+        ON i.id=c.identity_id WHERE c.email=$1 AND c.verified AND i.role='customer' FOR UPDATE OF c`,[email]);
+      const [salt,expected]=(credential?.password_hash ?? ("0".repeat(32)+":"+"0".repeat(128))).split(":");
+      const calculated=(await this.hash(password,salt)).split(":")[1];
+      if (expected.length!==calculated.length || !timingSafeEqual(Buffer.from(expected),Buffer.from(calculated))
+        || !credential?.mfa_secret || !credential.recovery_digests.includes(digest(recoveryCode))) {
+        await this.audit(client,credential?.identity_id ?? null,"mfa_recovery_denied",correlation);
+        return;
+      }
+      if (!otp) {
+        const secret=new Secret({size:20}).base32;
+        await client.query(`UPDATE vexel_live.credentials SET mfa_pending=$2,
+          mfa_pending_until=clock_timestamp()+interval '10 minutes' WHERE identity_id=$1`,[credential.identity_id,this.seal(secret)]);
+        await this.audit(client,credential.identity_id,"mfa_recovery_started",correlation);
+        return {otpUri:this.totp(email,secret).toString()};
+      }
+      const timestamp=Date.now();
+      const offset=credential.mfa_pending && credential.mfa_pending_until>new Date() && /^\d{6}$/.test(otp)
+        ? this.totp(email,this.open(credential.mfa_pending)).validate({token:otp,window:1,timestamp}) : null;
+      if (offset===null) {
+        await this.audit(client,credential.identity_id,"mfa_recovery_denied",correlation);return;
+      }
+      const recoveryCodes=makeRecoveryCodes();
+      await client.query(`UPDATE vexel_live.credentials SET mfa_secret=mfa_pending,mfa_pending=NULL,mfa_pending_until=NULL,
+        last_mfa_step=$2,recovery_digests=$3 WHERE identity_id=$1`,
+      [credential.identity_id,Math.floor(timestamp/30000)+offset,recoveryCodes.map(digest)]);
+      await client.query("UPDATE vexel_live.sessions SET revoked=true WHERE identity_id=$1",[credential.identity_id]);
+      await this.audit(client,credential.identity_id,"mfa_recovered",correlation);
+      return {recoveryCodes};
+    });
+  }
+
+  async regenerateRecoveryCodes(actor:LivePrincipal,password:string,otp:string,correlation:string) {
+    if (!this.mfaKey || !validPassword(password) || !/^\d{6}$/.test(otp)
+      || !await this.allow("mfa-regenerate:"+actor.id,5)) return;
+    return this.transaction(async client=>{
+      const {rows:[credential]}=await client.query("SELECT * FROM vexel_live.credentials WHERE identity_id=$1 AND verified FOR UPDATE",[actor.id]);
+      if (!credential?.mfa_secret) return;
+      const [salt,expected]=credential.password_hash.split(":");
+      const calculated=(await this.hash(password,salt)).split(":")[1];
+      const timestamp=Date.now();
+      const offset=this.totp(credential.email,this.open(credential.mfa_secret)).validate({token:otp,timestamp,window:1});
+      const step=offset===null ? -1 : Math.floor(timestamp/30000)+offset;
+      if (expected.length!==calculated.length || !timingSafeEqual(Buffer.from(expected),Buffer.from(calculated))
+        || step<=Number(credential.last_mfa_step)) {
+        await this.audit(client,actor.id,"mfa_recovery_regeneration_denied",correlation);return;
+      }
+      const recoveryCodes=makeRecoveryCodes();
+      await client.query(`UPDATE vexel_live.credentials SET recovery_digests=$2,last_mfa_step=$3,
+        mfa_pending=NULL,mfa_pending_until=NULL WHERE identity_id=$1`,[actor.id,recoveryCodes.map(digest),step]);
+      await this.audit(client,actor.id,"mfa_recovery_regenerated",correlation);
+      return {recoveryCodes};
     });
   }
 

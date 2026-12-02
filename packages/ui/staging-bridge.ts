@@ -47,10 +47,11 @@ export async function stagingBridge(request:Request,parts:string[]) {
       if (identity.environment!=="staging_test" || !current) return respond(401,{status:"session_unavailable"});
       return respond(200,{accessToken:access,expiresIn:Math.max(1,Math.floor((Date.parse(current.accessExpires)-Date.now())/1000))});
     }
-    const authentication=post && /^(auth\/(login|register|verify|reset|reset-confirm|refresh)|security\/mfa\/(setup|confirm))$/.test(route);
+    const authentication=post && /^(auth\/(login|register|verify|reset|reset-confirm|refresh|recover-mfa)|security\/mfa\/(setup|confirm|recovery-codes))$/.test(route);
     const account=parts.length===3 && parts[0]==="accounts" && accountPattern.test(parts[1]) &&
       ["valuation","positions","instructions","history","transactions"].includes(parts[2]);
-    if (!authentication && (post || (!account && !["accounts","instruments","profile","security/sessions"].includes(route)))) {
+    const accountChange=post && (route==="accounts" || (parts.length===3 && parts[0]==="accounts" && accountPattern.test(parts[1]) && parts[2]==="deactivate"));
+    if (!authentication && !accountChange && (post || (!account && !["accounts","account-products","instruments","profile","security/sessions"].includes(route)))) {
       if (!(post && parts.length===4 && parts[0]==="security" && parts[1]==="sessions" && accountPattern.test(parts[2]) && parts[3]==="revoke"))
         return respond(404,{status:"not_found"});
     }
@@ -86,7 +87,7 @@ export async function stagingBridge(request:Request,parts:string[]) {
       return sessionCookies(respond(200,{accessToken:payload.accessToken,expiresIn:payload.expiresIn}),
         payload.accessToken,payload.refreshToken,true);
     }
-    if (route==="security/mfa/confirm" && result.ok)
+    if ((route==="security/mfa/confirm" || (route==="auth/recover-mfa" && Array.isArray(payload.recoveryCodes))) && result.ok)
       return sessionCookies(respond(result.status,payload),"","",false);
     return respond(result.status,payload);
   } catch {return respond(503,{status:"staging_unavailable"});}

@@ -13,6 +13,8 @@ export default function StagingPolicyWorkspace(){
   const [status,setStatus]=useState("");
   const [busy,setBusy]=useState(false);
   const [selected,setSelected]=useState("");
+  const [accounts,setAccounts]=useState<{role:string;rows:{account_id:string;account_type:string;currency:string;leverage:number;policy_id:string;decision:string|null;eligible:boolean}[]}>();
+  const [mfaEvents,setMfaEvents]=useState<{event:string;identity_id:string|null;occurred_at:string;correlation_id:string}[]>();
   const version=workspace?.rows.find(row=>row.id===selected);
 
   async function request(path:string,body?:object){
@@ -54,10 +56,40 @@ export default function StagingPolicyWorkspace(){
     <p>Isolated staging · No real-money authority</p>
     <form onSubmit={load} className="grid max-w-xl gap-2">
       <label>Staff access token <input className="w-full rounded border p-2" type="password" autoComplete="off"
-        value={token} required onChange={event=>{setToken(event.target.value);setWorkspace(undefined);}} /></label>
+        value={token} required onChange={event=>{setToken(event.target.value);setWorkspace(undefined);setAccounts(undefined);setMfaEvents(undefined);}} /></label>
       <button className="rounded border p-2" disabled={busy}>Load policies</button>
     </form>
+    <div className="flex flex-wrap gap-2">
+      <button className="rounded border p-2" disabled={busy || !token} onClick={()=>void request("/accounts")
+        .then(setAccounts,error=>setStatus(error.message))}>Load staging accounts</button>
+      <button className="rounded border p-2" disabled={busy || !token} onClick={()=>void request("/mfa-events")
+        .then(result=>setMfaEvents(result.rows),error=>setStatus(error.message))}>Load MFA security events</button>
+    </div>
     {status && <p role="status">{status.replaceAll("_"," ")}</p>}
+    {accounts && <section className="space-y-2">
+      <h2>Staging account configurations</h2>
+      {accounts.rows.length===0 && <p>No self-service accounts have been created.</p>}
+      <ul>{accounts.rows.map(row=><li key={row.account_id}>
+        <code>{row.account_id}</code> · {row.account_type} · {row.currency} · 1:{row.leverage} · {row.decision ?? "Pending review"}
+        <br />Account policy <code>{row.policy_id}</code></li>)}</ul>
+      {accounts.role==="compliance_reviewer" && accounts.rows.length>0 && <form className="grid gap-2" onSubmit={event=>{
+        event.preventDefault();
+        const {account,...data}=Object.fromEntries(new FormData(event.currentTarget));
+        void request("/accounts/"+account+"/review",data).then(async()=>{setAccounts(await request("/accounts"));
+          setStatus("Account review recorded");}).catch(error=>setStatus(error.message));
+      }}>
+        <label>Account to review <select name="account">{accounts.rows.map(row=><option key={row.account_id}>{row.account_id}</option>)}</select></label>
+        <label>Eligibility decision <select name="decision"><option value="approved">Approve</option>
+          <option value="suspended">Suspend</option><option value="rejected">Reject</option></select></label>
+        <label>Evidence reference <input name="evidence" required /></label>
+        <label>Approval expiry (ISO UTC) <input name="validUntil" /></label>
+        <button className="rounded border p-2">Record account eligibility</button>
+      </form>}
+    </section>}
+    {mfaEvents && <section><h2>MFA security events</h2>
+      {mfaEvents.length===0 && <p>No MFA security events recorded.</p>}
+      <ul>{mfaEvents.map((event,index)=><li key={event.correlation_id+":"+index}>
+        {event.event} · {event.occurred_at} · {event.identity_id ?? "Unknown identity"}</li>)}</ul></section>}
     {workspace && <>
       <section className="space-y-2">
         <h2 className="text-lg font-medium">Policy versions</h2>
@@ -72,7 +104,8 @@ export default function StagingPolicyWorkspace(){
         <label>Instrument <select name="instrument" required>{workspace.instruments.map(row=>
           <option value={row.id} key={row.id}>{row.symbol} · {row.display_name}</option>)}</select></label>
         <label>Policy type <select name="kind"><option value="specification">Instrument specification</option><option value="risk">Risk</option>
-          <option value="account_risk">Account portfolio risk</option><option value="history_rights">Historical data rights</option></select></label>
+          <option value="account_risk">Account portfolio risk</option><option value="history_rights">Historical data rights</option>
+          <option value="account_product">Staging account product</option></select></label>
         <label>Account ID (account portfolio only) <input name="account" maxLength={36} /></label>
         <label>Effective from (ISO UTC) <input name="from" placeholder="2026-12-01T00:00:00Z" required /></label>
         <label>Effective until (ISO UTC) <input name="to" required /></label>

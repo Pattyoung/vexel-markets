@@ -7,6 +7,7 @@ import { reconcileLiveAccount } from "./reconcile";
 import { postExposureJournals } from "./fx-exposure";
 import { sharedPortfolioLiquidation } from "./portfolio-policy";
 import { portfolioSnapshot,type PortfolioSnapshot } from "./account-portfolio";
+import { allowsStagingProduct } from "./staging-accounts";
 
 export type LiveOrder = ExecutionRequest & { requestKey:string; acceptedOfferId?:string };
 type Actor = { customerId:string; correlationId:string };
@@ -148,6 +149,8 @@ export class LiveExecution {
       WHERE s.instrument_id=$1 AND s.kind='specification' AND e.kind='execution' AND r.kind='risk' AND t.kind='test_entitlement'`,
     [order.instrument]);
     if (!authority) return reject("instrument_authority_unavailable");
+    if (!order.positionId && !await allowsStagingProduct(client,order.account,order.instrument,authority.risk))
+      return reject("account_product_restricted");
     const {rows:[quote]}=await client.query(`SELECT q.*,trim_scale(q.bid)::text AS bid,trim_scale(q.ask)::text AS ask,
       trim_scale(q.reference_bid)::text AS reference_bid,trim_scale(q.reference_ask)::text AS reference_ask,
       clock_timestamp() AS now,vexel_live.instrument_session($2,statement_timestamp()) AS open

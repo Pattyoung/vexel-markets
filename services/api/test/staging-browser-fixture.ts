@@ -12,7 +12,7 @@ export async function browserStaging(connectionString:string,origin:string|strin
   fx?:{currency:string;primaryProfit:string;secondaryProfit:string;financingCutoff?:Date;rolloverDelayMs?:number;browserRollover?:boolean;
     functionalPosting?:boolean;exposures?:boolean;maxAgeMs?:number},
   riskOptions?:{reserve?:boolean;portfolioLiquidation?:boolean;currencyExposure?:boolean;tickContract?:boolean;closedPrimary?:boolean;
-    tiered?:boolean;accountPortfolio?:boolean}){
+    tiered?:boolean;accountPortfolio?:boolean;accountLeverage?:number}){
   const load=createRequire(__filename);
   load("reflect-metadata");
   const stagingTerminal=source ?? (load("../dist/live/staging-http") as {stagingTerminal:typeof StagingTerminal}).stagingTerminal;
@@ -55,6 +55,8 @@ export async function browserStaging(connectionString:string,origin:string|strin
       GRANT UPDATE ON vexel_live.credentials,vexel_live.sessions,vexel_live.identity_challenges,vexel_live.identity_throttle,
         vexel_live.accounts,vexel_live.instruments,vexel_live.requote_offers,vexel_live.staging_instructions TO ${role};
       GRANT USAGE ON ALL SEQUENCES IN SCHEMA vexel_live TO ${role}`);
+    await owner.query(`GRANT INSERT ON vexel_live.accounts,vexel_live.account_books,vexel_live.account_eligibility,
+      vexel_live.staging_account_configurations,vexel_live.staging_account_closures TO ${role}`);
     const id=(await owner.query("SELECT database_id FROM vexel_live.environment")).rows[0].database_id;
     let token="";
     const financeSubject=randomUUID(),financeToken="test.finance."+randomUUID();
@@ -74,6 +76,8 @@ export async function browserStaging(connectionString:string,origin:string|strin
     const port=(app.server.address() as {port:number}).port;
     const [compliance,author,reviewer,activator,account,instrument,chart,alternate]=Array.from({length:8},randomUUID);
     staff.set(authorToken,author);staff.set(reviewerToken,reviewer);staff.set(activatorToken,activator);
+    const complianceToken="test.compliance."+randomUUID();
+    staff.set(complianceToken,compliance);
     for (const [index,actor] of [compliance,author,reviewer,activator].entries()) {
       await owner.query("INSERT INTO vexel_live.identities(id,issuer,subject,role) VALUES($1,'staging-test-staff',$2,$3)",
         [actor,actor,["compliance_reviewer","policy_author","policy_reviewer","policy_activator"][index]]);
@@ -118,6 +122,7 @@ export async function browserStaging(connectionString:string,origin:string|strin
       await approve(id,"execution",{model:"instant",exactPrice:true,rounding:"half_away_from_zero",requote:true,requoteMs:45000,
         automation:"executable_side_v1",automationMaxAdverse:"0.1",protectionGap:"current_only"});
       await approve(id,"risk",{marginPerLot:"100",maxAccountLots:"5",maxGrossLots:"5",
+        ...(riskOptions?.accountLeverage ? {accountLeverage:riskOptions.accountLeverage} : {}),
         automation:"liquidation_v1",unavailableValuation:"hold",marginCallPercent:"1000",stopOutPercent:"800",
         stagingLiquidation:portfolio && !riskOptions?.portfolioLiquidation ? "disabled" : "enabled",
         ...(riskOptions?.reserve ? {pendingMargin:"reserve_fixed_v1"} : {}),
@@ -159,7 +164,7 @@ export async function browserStaging(connectionString:string,origin:string|strin
     if (fx?.functionalPosting) await owner.query(`INSERT INTO vexel_live.functional_accounting_periods
       (entity,effective_window,authorized_by,reason) VALUES('staging-fixture',tstzrange(now()-interval '1 minute',
         now()+interval '1 hour','[)'),$1,'fixture accounting period')`,[reviewer]);
-    return {port,account,alternate,instrument,secondary,owner,close,financeToken,operationsToken,authorToken,reviewerToken,activatorToken,
+    return {port,account,alternate,instrument,secondary,owner,close,financeToken,operationsToken,authorToken,reviewerToken,activatorToken,complianceToken,
       financingCutoff,futureFinancingCutoff,challenge:()=>token,
       async fund(email:string,ids={account,alternate}){
         const {account,alternate}=ids;

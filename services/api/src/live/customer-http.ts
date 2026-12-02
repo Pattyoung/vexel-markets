@@ -6,6 +6,7 @@ import { CustomerAuth } from "./customer-auth";
 import { policyReaders,staffPolicyRoles,StagingPolicy } from "./staging-policy";
 import { ReferenceMarket } from "./reference-market";
 import type { StagingOrders } from "./staging-orders";
+import { StagingAccounts } from "./staging-accounts";
 
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 type Body=Record<string,unknown>;
@@ -61,6 +62,10 @@ export class LiveCustomerApi {
         try { body=await read(request); } catch { reply(response,400,{status:"invalid_body"});return true; }
         const email=field(body,"email"), password=field(body,"password");
         const action=path.split("/").at(-1);
+        if (action==="recover-mfa") {
+          const recovery=await this.auth.recoverMfa(email,password,field(body,"recoveryCode"),field(body,"otp"),correlation);
+          reply(response,recovery?200:400,recovery ?? {status:"recovery_denied"});return true;
+        }
         if (action==="login" || action==="refresh") {
           const session=action==="login" ? await this.auth.login(email,password,correlation,field(body,"otp")) :
             await this.auth.rotate(field(body,"refreshToken"),correlation);
@@ -81,6 +86,33 @@ export class LiveCustomerApi {
       }
       const actor=await this.auth.principal(access);
       if (!actor) { reply(response,401,{status:"authentication_required"});return true; }
+      if (this.staging && path==="/v1/live/operations/staging-accounts" && request.method==="GET") {
+        if (!policyReaders.has(actor.role) && actor.role!=="compliance_reviewer") {
+          reply(response,403,{status:"forbidden"});return true;
+        }
+        await this.auth.accessEvent(actor,"staging_accounts_inspected",correlation);
+        const {rows}=await this.pool.query(`SELECT a.account_id,a.customer_id,a.legal_entity,a.currency,
+          a.eligible,a.decision,a.valid_until,c.policy_id,c.account_type,c.leverage
+          FROM vexel_live.current_account_eligibility a JOIN vexel_live.staging_account_configurations c USING(account_id)
+          ORDER BY a.account_id LIMIT 100`);
+        reply(response,200,{environment:this.environment,role:actor.role,rows});return true;
+      }
+      if (this.staging && path==="/v1/live/operations/staging-mfa-events" && request.method==="GET") {
+        if (!["operations","compliance_reviewer"].includes(actor.role)) {reply(response,403,{status:"forbidden"});return true;}
+        const {rows}=await this.pool.query(`SELECT identity_id,event,correlation_id,recorded_at AS occurred_at
+          FROM vexel_live.security_events WHERE event LIKE 'mfa_%' ORDER BY id DESC LIMIT 100`);
+        await this.auth.accessEvent(actor,"staging_mfa_events_inspected",correlation);
+        reply(response,200,{environment:this.environment,rows});return true;
+      }
+      const accountReview=path.match(/^\/v1\/live\/operations\/staging-accounts\/([^/]+)\/review$/);
+      if (this.staging && accountReview && uuid.test(accountReview[1]) && request.method==="POST") {
+        if (actor.role!=="compliance_reviewer") {reply(response,403,{status:"forbidden"});return true;}
+        let body:Body;
+        try {body=await read(request);} catch {reply(response,400,{status:"invalid_body"});return true;}
+        const outcome=await new StagingAccounts(this.pool).review(actor.id,accountReview[1],correlation,
+          field(body,"decision"),field(body,"evidence"),field(body,"validUntil"));
+        reply(response,outcome.status==="recorded"?200:outcome.status==="not_found"?404:409,outcome);return true;
+      }
       if (this.staging && path==="/v1/live/operations/staging-policy" && request.method==="GET") {
         if (!policyReaders.has(actor.role)) {reply(response,403,{status:"forbidden"});return true;}
         await this.auth.accessEvent(actor,"staging_policy_inspected",correlation);
@@ -186,6 +218,23 @@ export class LiveCustomerApi {
         reply(response,200,{environment:"live",providers:await this.market.monitor(),webSocketConnections:this.sockets.clients.size});return true;
       }
       if (actor.role!=="customer") { reply(response,403,{status:"forbidden"});return true; }
+      if (this.staging && path==="/v1/live/account-products" && request.method==="GET") {
+        reply(response,200,{environment:this.environment,rows:await new StagingAccounts(this.pool).options(actor.id)});return true;
+      }
+      if (this.staging && request.method==="POST" && (path==="/v1/live/accounts" || /^\/v1\/live\/accounts\/[^/]+\/deactivate$/.test(path))) {
+        const stagingAccounts=new StagingAccounts(this.pool);
+        if (path==="/v1/live/accounts") {
+          let body:Body;
+          try {body=await read(request);} catch {reply(response,400,{status:"invalid_body"});return true;}
+          const result=await stagingAccounts.create(actor.id,correlation,{policy:field(body,"policy"),currency:field(body,"currency"),
+            leverage:field(body,"leverage"),key:field(body,"key")});
+          reply(response,result.status==="created"?200:409,result);return true;
+        }
+        const account=path.split("/")[4];
+        if (!uuid.test(account)) {reply(response,404,{status:"not_found"});return true;}
+        const result=await stagingAccounts.close(actor.id,account,correlation);
+        reply(response,result.status==="closed"?200:result.status==="not_found"?404:409,result);return true;
+      }
       if (path==="/v1/live/security/sessions" && request.method==="GET") {
         reply(response,200,{environment:this.environment,sessions:await this.auth.sessions(actor,access)});return true;
       }
@@ -194,15 +243,17 @@ export class LiveCustomerApi {
         const revoked=await this.auth.revokeSession(actor,revoke[1],correlation);
         reply(response,revoked?200:404,{status:revoked?"revoked":"not_found"});return true;
       }
-      if (request.method==="POST" && ["/v1/live/security/mfa/setup","/v1/live/security/mfa/confirm"].includes(path)) {
+      if (request.method==="POST" && ["/v1/live/security/mfa/setup","/v1/live/security/mfa/confirm","/v1/live/security/mfa/recovery-codes"].includes(path)) {
         let body:Body;
         try { body=await read(request); } catch { reply(response,400,{status:"invalid_body"});return true; }
         if (path.endsWith("/setup")) {
           const enrollment=await this.auth.mfaEnrollment(actor,field(body,"password"),correlation);
           reply(response,enrollment ? 200 : 400,enrollment ?? {status:"enrollment_unavailable"});return true;
         }
-        const ok=await this.auth.confirmMfa(actor,field(body,"otp"),correlation);
-        reply(response,ok ? 200 : 400,{status:ok ? "confirmed" : "invalid_challenge"});return true;
+        const result=path.endsWith("/recovery-codes")
+          ? await this.auth.regenerateRecoveryCodes(actor,field(body,"password"),field(body,"otp"),correlation)
+          : await this.auth.confirmMfa(actor,field(body,"otp"),correlation);
+        reply(response,result ? 200 : 400,result ? {status:"confirmed",...result} : {status:"invalid_challenge"});return true;
       }
       if (path==="/v1/live/profile" && request.method==="GET") {
         const {rows:[profile]}=await this.pool.query("SELECT email,verified FROM vexel_live.credentials WHERE identity_id=$1",[actor.id]);
@@ -288,9 +339,11 @@ export class LiveCustomerApi {
 
   private async accounts(customer:string) {
     return (await this.pool.query(`SELECT a.account_id,a.currency,a.eligible,a.decision,b.balance::text,
+      c.policy_id AS "productPolicyId",c.account_type AS "accountType",c.leverage,
       m.used_margin::text,CASE WHEN m.open_positions=0 THEN b.balance::text END AS equity,
       CASE WHEN m.open_positions=0 THEN b.balance::text END AS free_margin,'blocked' AS trading
       FROM vexel_live.current_account_eligibility a JOIN vexel_live.balances b USING(account_id)
+      LEFT JOIN vexel_live.staging_account_configurations c USING(account_id)
       CROSS JOIN LATERAL (SELECT coalesce(sum(p.margin),0) AS used_margin,count(*) AS open_positions FROM vexel_live.positions p
         WHERE p.account_id=a.account_id AND p.remaining<>0) m
       WHERE a.customer_id=$1 ORDER BY a.account_id LIMIT 100`,[customer])).rows;

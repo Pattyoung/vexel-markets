@@ -262,9 +262,9 @@ function IdentityWorkspace({page,onSessionEnd}:{page:string;onSessionEnd:()=>voi
       const bytes=new Uint8Array(await document.arrayBuffer());
       const chunks:string[]=[];
       for (let start=0;start<bytes.length;start+=8192) chunks.push(String.fromCharCode(...bytes.subarray(start,start+8192)));
-      await request("identity/verification",{document:btoa(chunks.join(""))});
+      const result=await request("identity/verification",{document:btoa(chunks.join("")),contentType:"application/pdf"});
       setDocument(undefined);
-      setNotice({message:"Submitted for manual review."});
+      setNotice({message:result.documentStatus==="clean_fixture" ? "Submitted for manual review." : "Document is quarantined and unavailable for review."});
       verification.reload();
     } catch (error) {setNotice({message:error instanceof Error ? error.message : "Upload failed",error:true});}
     finally {setBusy(false);}
@@ -275,8 +275,10 @@ function IdentityWorkspace({page,onSessionEnd}:{page:string;onSessionEnd:()=>voi
       <Readout data={verification.data}>{value=>{
         const latest=value.verification as Row;
         return <><p role="status">Status · {show(latest.status).replaceAll("_"," ")}</p>
+          {typeof latest.documentStatus==="string" && <p>Document · {latest.documentStatus.replaceAll("_"," ")}</p>}
           {typeof latest.feedback==="string" && <p>Staff feedback · {latest.feedback}</p>}
-          {["not_submitted","rejected","more_information"].includes(String(latest.status)) &&
+          {(["not_submitted","rejected","more_information"].includes(String(latest.status)) ||
+            (latest.status==="pending_review" && ["scanner_unavailable","rejected","expired_deleted","legacy_unscanned"].includes(String(latest.documentStatus)))) &&
             <form className="stack" onSubmit={submit}>
               <label className="field">Fictional verification PDF<input type="file" accept=".pdf,application/pdf" required
                 onChange={event=>setDocument(event.target.files?.[0])} /></label>
@@ -463,6 +465,9 @@ export function AdminWorkspace({ page }: { page: string }) {
         }} />
     </Panel>}
     {page==="/verification" && data.value && <Panel title="Manual identity review · Local test">
+      <ActionForm label="Delete expired document" fields={[{name:"id",label:"Expired submission ID"}]} run={async ({id})=>{
+        await request(`admin/identity/${encodeURIComponent(id)}/delete-expired`,{});reload();return "Expired document deleted. Review and audit history retained.";
+      }} />
       <ActionForm label="Download submitted test PDF" fields={[{name:"id",label:"Verification submission ID"}]} run={async ({id})=>{
         const evidence=await request(`admin/identity/${encodeURIComponent(id)}/document`);
         const bytes=Uint8Array.from(atob(String(evidence.document)),c=>c.charCodeAt(0));

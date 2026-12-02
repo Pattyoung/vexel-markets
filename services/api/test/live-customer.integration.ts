@@ -54,10 +54,13 @@ test("serves isolated verified customer sessions and rights-gated reference pric
     const setup=(await call("security/mfa/setup",{password:nextPassword},initial)).body;
     const totp=URI.parse(setup.otpUri) as TOTP;
     const timestamp=Date.now();
-    expect((await call("security/mfa/confirm",{otp:totp.generate({timestamp})},initial)).status).toBe(200);
+    const confirmation=await call("security/mfa/confirm",{otp:totp.generate({timestamp:timestamp-30000})},initial);
+    expect(confirmation.status).toBe(200);
+    const recoveryCode=confirmation.body.recoveryCodes[0];
+    expect(confirmation.body.recoveryCodes).toHaveLength(10);
     expect((await call("profile",undefined,initial)).status).toBe(401);
     expect((await call("auth/login",{email,password:nextPassword})).status).toBe(401);
-    const otp=totp.generate({timestamp:timestamp+30000});
+    const otp=totp.generate({timestamp});
     const session=(await call("auth/login",{email,password:nextPassword,otp})).body;
     expect((await call("auth/login",{email,password:nextPassword,otp})).status).toBe(401);
     const profile=(await call("profile",undefined,session.accessToken)).body.profile;
@@ -88,6 +91,18 @@ test("serves isolated verified customer sessions and rights-gated reference pric
     expect(revocations.every(result=>[200,401,404].includes(result.status))).toBe(true);
     expect((await closed)[0]).toBe(1008);
     expect((await call("profile",undefined,session.accessToken)).status).toBe(401);
+    const continued=(await call("auth/login",{email,password:nextPassword,otp:totp.generate({timestamp:Date.now()+30000})})).body.accessToken;
+    expect((await call("profile",undefined,continued)).status).toBe(200);
+    expect((await call("auth/recover-mfa",{email,password:"incorrect-password",recoveryCode})).status).toBe(400);
+    const replacement=(await call("auth/recover-mfa",{email,password:nextPassword,recoveryCode})).body;
+    const replacementTotp=URI.parse(replacement.otpUri) as TOTP;
+    const recover={email,password:nextPassword,recoveryCode,otp:replacementTotp.generate({timestamp:Date.now()-30000})};
+    const recovered=await Promise.all([call("auth/recover-mfa",recover),call("auth/recover-mfa",recover)]);
+    expect(recovered.map(result=>result.status).sort()).toEqual([200,400]);
+    expect((await call("profile",undefined,continued)).status).toBe(401);
+    const {rows:[storage]}=await pool.query("SELECT recovery_digests FROM vexel_live.credentials WHERE identity_id=$1",[profile.id]);
+    expect(storage.recovery_digests).toHaveLength(10);
+    expect(storage.recovery_digests).not.toContain(recovered.find(result=>result.status===200)!.body.recoveryCodes[0]);
 
     const [author,reviewer,activator,instrument,version,permission]=Array.from({length:6},randomUUID);
     await pool.query(`INSERT INTO vexel_live.identities(id,issuer,subject,role) VALUES

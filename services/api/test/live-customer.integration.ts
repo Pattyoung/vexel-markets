@@ -103,6 +103,13 @@ test("serves isolated verified customer sessions and rights-gated reference pric
     const {rows:[storage]}=await pool.query("SELECT recovery_digests FROM vexel_live.credentials WHERE identity_id=$1",[profile.id]);
     expect(storage.recovery_digests).toHaveLength(10);
     expect(storage.recovery_digests).not.toContain(recovered.find(result=>result.status===200)!.body.recoveryCodes[0]);
+    expect((await call("auth/recover-mfa",{email,password:nextPassword,recoveryCode})).status).toBe(400);
+    const newSession=(await call("auth/login",{email,password:nextPassword,otp:replacementTotp.generate()})).body.accessToken;
+    const regenerated=await call("security/mfa/recovery-codes",{
+      password:nextPassword,otp:replacementTotp.generate({timestamp:Date.now()+30000}),
+    },newSession);
+    expect(regenerated.body.recoveryCodes).toHaveLength(10);
+    expect(regenerated.body.recoveryCodes).not.toContain(recovered.find(result=>result.status===200)!.body.recoveryCodes[0]);
 
     const [author,reviewer,activator,instrument,version,permission]=Array.from({length:6},randomUUID);
     await pool.query(`INSERT INTO vexel_live.identities(id,issuer,subject,role) VALUES

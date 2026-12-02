@@ -7,7 +7,7 @@ import { reconcileLiveAccount } from "./reconcile";
 import { postExposureJournals } from "./fx-exposure";
 import { sharedPortfolioLiquidation } from "./portfolio-policy";
 import { portfolioSnapshot,type PortfolioSnapshot } from "./account-portfolio";
-import { allowsStagingProduct,initialDepositMet } from "./staging-accounts";
+import { allowsStagingProduct,initialDepositMet,recordMaintenanceBalance } from "./staging-accounts";
 
 export type LiveOrder = ExecutionRequest & { requestKey:string; acceptedOfferId?:string };
 type Actor = { customerId:string; correlationId:string };
@@ -161,12 +161,23 @@ export class LiveExecution {
       FROM vexel_live.quotes q WHERE q.instrument_id=$1 ORDER BY q.sequence DESC LIMIT 1`,[order.instrument,authority.spec]);
     const orderId=randomUUID();
     let portfolioDecision:PortfolioSnapshot|undefined;
+    let maintenanceBalance:unknown;
     const record=(reason:string,decision:string)=>client.query(`INSERT INTO vexel_live.orders
       (id,account_id,instrument_id,customer_id,correlation_id,request_key,fingerprint,quote_id,approval_id,decision,reason,request)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,[orderId,order.account,order.instrument,actor.customerId,
       actor.correlationId,order.requestKey,fingerprint,order.quote,account.decision_id,decision,reason,
-      portfolioDecision ? {...request,portfolioDecision} : request]);
+      {...request,...(portfolioDecision ? {portfolioDecision} : {}),...(maintenanceBalance ? {maintenanceBalance} : {})}]);
     if (!quote) return reject("quote_unavailable");
+    if (!order.positionId) {
+      const assessment=await recordMaintenanceBalance(client,order.account,order.instrument,actor.customerId,actor.correlationId);
+      maintenanceBalance=assessment;
+      if (assessment?.restricted) {
+        const suppliedQuote=await client.query("SELECT 1 FROM vexel_live.quotes WHERE id=$1 AND instrument_id=$2",[order.quote,order.instrument]);
+        if (!suppliedQuote.rowCount) return reject("quote_unavailable");
+        await record("maintenance_balance_below_threshold","rejected");
+        return {...reject("maintenance_balance_below_threshold"),orderId};
+      }
+    }
     const {spec,execution,risk,entitlement}=authority;
     const p=spec.pricing as Policy;
     const sessionActive=(terms:Record<string,unknown>)=>{

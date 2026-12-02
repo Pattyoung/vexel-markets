@@ -33,6 +33,7 @@ test("opens only governed owned staging accounts and serializes the account limi
         instruments:[{id:f.instrument,maxLeverage:10,orderTypes:["market","limit"]},
           {id:f.secondary!.instrument,maxLeverage:10,orderTypes:["market","limit"]}],
         assetClassLeverage:{forex:10,metals:10},minimumBalance:{USD:"500"},minimumInitialDeposit:{USD:"600"},
+        maintenanceBalance:{effect:"restrict_opening",account:{USD:"500"},assetClasses:{metals:{USD:"798"}}},
         commission:{method:"per_lot",amount:"3",currency:"USD"}}},f.authorToken);
     expect(proposal.body).toMatchObject({status:"recorded"});
     const policy=proposal.body.versionId,decision={versionId:policy,reason:"Fixture staff review"};
@@ -113,6 +114,10 @@ test("opens only governed owned staging accounts and serializes the account limi
     const close="accounts/"+funded+"/close";
     expect((await call(close,{...metal,side:"sell",price:"50",positionId:metalTrade.positionId},customer.token)).body)
       .toMatchObject({status:"filled"});
+    expect((await call(orders,metal,customer.token)).body.reason).toBe("maintenance_balance_below_threshold");
+    expect((await f.owner.query(`SELECT evidence FROM vexel_live.audit_outbox
+      WHERE kind='staging.account.maintenance_balance.v1' AND evidence->>'restricted'='true'`)).rows)
+      .toEqual([expect.objectContaining({evidence:expect.objectContaining({policyId:policy,required:"798",account:funded})})]);
     const leveragePath="accounts/"+funded+"/leverage";
     const requestTerms={action:"request",key:randomUUID(),leverage:"5"};
     const change=(await call(leveragePath,requestTerms,customer.token)).body;

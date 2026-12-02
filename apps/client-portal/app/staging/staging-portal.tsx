@@ -5,7 +5,8 @@ import { useEffect,useRef,useState,type FormEvent } from "react";
 
 type Account={account_id:string;currency:string;eligible:boolean;balance:string;equity:string|null;free_margin:string|null;used_margin:string;
   accountType:string|null;leverage:number|null;decision:string|null;productPolicyId:string|null;
-  initialDeposit?:{required:string;booked:string;currency:string;met:boolean}};
+  initialDeposit?:{required:string;booked:string;currency:string;met:boolean};
+  maintenanceBalance?:{required:string;booked:string;currency:string;met:boolean;restricted:boolean}};
 type Product={id:string;accountType:string;currencies:string[];leverages:number[];assetClass?:string;jurisdiction?:string;
   instruments?:{id:string;symbol:string;assetClass:string}[];
   marginModel?:string;leverageChanges?:string;minimumBalance?:Record<string,string>;minimumInitialDeposit?:Record<string,string>;
@@ -156,6 +157,9 @@ export function StagingPortal({preferredAccount}:{preferredAccount?:string}) {
           {active.accountType && <p>{active.accountType} · 1:{active.leverage} · Policy {active.productPolicyId}</p>}
           {active.initialDeposit && <p>Initial deposit {active.initialDeposit.met ? "met" : "required before opening trades"} ·
             Booked {active.initialDeposit.booked} of {active.initialDeposit.required} {active.initialDeposit.currency}</p>}
+          {active.maintenanceBalance && <p>Maintenance balance {active.maintenanceBalance.met ? "met" :
+            active.maintenanceBalance.restricted ? "below threshold · new exposure restricted" : "below threshold · warning"} ·
+            Booked {active.maintenanceBalance.booked} of {active.maintenanceBalance.required} {active.maintenanceBalance.currency}</p>}
           {activeProduct?.instruments?.length ? <p>Product instruments {activeProduct.instruments.map(item=>item.symbol).join(", ")}</p> : null}
           {activeProduct?.leverageChanges && active.eligible && <form className="stack" onSubmit={event=>{
             event.preventDefault();

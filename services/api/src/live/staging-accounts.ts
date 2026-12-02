@@ -11,7 +11,7 @@ export function validAccountProduct(terms:Record<string,unknown>) {
   const {accountType,legalEntity,currencies,leverages,minimumLeverage,maximumLeverage,maximumAccounts,customerIds}=terms;
   const known=["accountType","legalEntity","currencies","leverages","minimumLeverage","maximumLeverage","maximumAccounts","customerIds",
     "marginModel","maintenanceFraction","commission","jurisdiction","jurisdictionMaxLeverage","assetClass","instruments","assetClassLeverage",
-    "leverageChanges","minimumBalance","minimumInitialDeposit","deferredCommission"];
+    "leverageChanges","minimumBalance","minimumInitialDeposit","deferredCommission","maintenanceBalance"];
   return Object.keys(terms).every(key=>known.includes(key))
     && validProductScope(terms)
     && (terms.deferredCommission===undefined || (terms.deferredCommission==="receivable_v1" && validCommission(terms.commission)))
@@ -19,6 +19,7 @@ export function validAccountProduct(terms:Record<string,unknown>) {
     && typeof accountType==="string" && /^[a-z][a-z0-9_-]{1,49}$/.test(accountType)
     && typeof legalEntity==="string" && /^[a-z][a-z0-9_-]{1,79}$/.test(legalEntity)
     && Array.isArray(currencies) && currencies.length>0 && currencies.every(value=>typeof value==="string" && currencyCode.test(value))
+    && validMaintenanceBalance(terms.maintenanceBalance,currencies)
     && (terms.minimumInitialDeposit===undefined || (terms.minimumInitialDeposit!==null
       && typeof terms.minimumInitialDeposit==="object" && !Array.isArray(terms.minimumInitialDeposit)
       && Object.keys(terms.minimumInitialDeposit).length===currencies.length
@@ -38,6 +39,20 @@ export function validAccountProduct(terms:Record<string,unknown>) {
     && (terms.marginModel===undefined ? terms.maintenanceFraction===undefined :
       terms.marginModel==="notional_v1" && typeof terms.maintenanceFraction==="string"
         && /^(0\.[0-9]{1,8}|1)$/.test(terms.maintenanceFraction) && Number(terms.maintenanceFraction)>0);
+}
+
+function validMaintenanceBalance(value:unknown,currencies:string[]) {
+  if (value===undefined) return true;
+  const object=(input:unknown):input is Record<string,unknown>=>!!input && typeof input==="object" && !Array.isArray(input);
+  const amounts=(input:unknown)=>object(input) && Object.keys(input).length>0 &&
+    Object.entries(input).every(([currency,amount])=>currencies.includes(currency) &&
+      typeof amount==="string" && /^[0-9]{1,16}(\.\d{1,10})?$/.test(amount));
+  const scoped=(input:unknown,keyValid:(key:string)=>boolean)=>input===undefined ||
+    (object(input) && Object.entries(input).every(([key,floors])=>keyValid(key) && amounts(floors)));
+  return object(value) && Object.keys(value).every(key=>["effect","account","assetClasses","instruments"].includes(key)) &&
+    (value.effect==="warn" || value.effect==="restrict_opening") && amounts(value.account) &&
+    currencies.every(currency=>Object.hasOwn(value.account as object,currency)) &&
+    scoped(value.assetClasses,key=>assetClasses.includes(key)) && scoped(value.instruments,key=>uuid.test(key));
 }
 
 const orderTypes=["market","limit","stop","stop_limit"];
@@ -126,6 +141,15 @@ export async function initialDepositMet(client:PoolClient,account:string) {
       JOIN vexel_live.trading_versions p ON p.id=c.policy_id WHERE c.account_id=$1 AND p.terms ? 'minimumInitialDeposit')
   ) AS met`,[account]);
   return row.met===true;
+}
+
+/** The caller owns the same account lock used for trade admission and postings. */
+export async function recordMaintenanceBalance(client:PoolClient,account:string,instrument:string,actor:string,correlation:string) {
+  const {rows:[row]}=await client.query("SELECT vexel_live.staging_maintenance_balance($1,$2) AS assessment",[account,instrument]);
+  const assessment=row.assessment;
+  if (assessment) await client.query(`INSERT INTO vexel_live.audit_outbox(event_id,kind,actor,correlation,evidence)
+    VALUES($1,'staging.account.maintenance_balance.v1',$2,$3,$4)`,[randomUUID(),actor,correlation,{account,...assessment}]);
+  return assessment;
 }
 
 export class StagingAccounts {
@@ -248,6 +272,7 @@ export class StagingAccounts {
         marginModel:terms.marginModel ?? "instrument",maintenanceFraction:terms.maintenanceFraction,
         commission:terms.commission,jurisdiction:terms.jurisdiction,leverageChanges:terms.leverageChanges,minimumBalance:terms.minimumBalance,
         minimumInitialDeposit:terms.minimumInitialDeposit,
+        maintenanceBalance:terms.maintenanceBalance,
         assetClass:members.length===1 ? members[0].asset_class : undefined,
         instruments:members.map(({id,symbol,asset_class})=>({id,symbol,assetClass:asset_class}))} : null;
     }));

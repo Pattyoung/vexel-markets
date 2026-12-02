@@ -13,7 +13,8 @@ export default function StagingPolicyWorkspace(){
   const [status,setStatus]=useState("");
   const [busy,setBusy]=useState(false);
   const [selected,setSelected]=useState("");
-  const [accounts,setAccounts]=useState<{role:string;rows:{account_id:string;account_type:string;currency:string;leverage:number;policy_id:string;decision:string|null;eligible:boolean}[]}>();
+  const [accounts,setAccounts]=useState<{role:string;rows:{account_id:string;account_type:string;currency:string;leverage:number;
+    policy_id:string;decision:string|null;eligible:boolean;maintenanceBalance?:{booked:string;required:string;met:boolean;restricted:boolean}}[]}>();
   const [mfaEvents,setMfaEvents]=useState<{event:string;identity_id:string|null;occurred_at:string;correlation_id:string}[]>();
   const [leverageChanges,setLeverageChanges]=useState<{id:string;account_id:string;from_leverage:number;to_leverage:number;
     status:string;reason:string|null;expires_at:string;evidence:object|null}[]>();
@@ -97,7 +98,9 @@ export default function StagingPolicyWorkspace(){
       {accounts.rows.length===0 && <p>No self-service accounts have been created.</p>}
       <ul>{accounts.rows.map(row=><li key={row.account_id}>
         <code>{row.account_id}</code> · {row.account_type} · {row.currency} · 1:{row.leverage} · {row.decision ?? "Pending review"}
-        <br />Account policy <code>{row.policy_id}</code></li>)}</ul>
+        <br />Account policy <code>{row.policy_id}</code>
+        {row.maintenanceBalance && <p>Maintenance balance {row.maintenanceBalance.booked} of {row.maintenanceBalance.required} {row.currency}
+          {" · "}{row.maintenanceBalance.met ? "Met" : row.maintenanceBalance.restricted ? "Opening restricted" : "Warning"}</p>}</li>)}</ul>
       {accounts.role==="compliance_reviewer" && <form className="grid gap-2" onSubmit={event=>{
         event.preventDefault();
         const data=Object.fromEntries(new FormData(event.currentTarget));

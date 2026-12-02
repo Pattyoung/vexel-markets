@@ -1,5 +1,5 @@
 import { lockStagingPortfolio } from "./staging-quotes";
-import { allowsStagingProduct,initialDepositMet } from "./staging-accounts";
+import { allowsStagingProduct,initialDepositMet,recordMaintenanceBalance } from "./staging-accounts";
 import { createHash,randomUUID } from "node:crypto";
 import type { Pool,PoolClient } from "pg";
 import { triggerDecision,type InstructionKind,type TriggerTerms } from "../execution/triggers";
@@ -94,6 +94,9 @@ export class StagingInstructions {
       if (kind!=="protection" && !await initialDepositMet(client,account)) return reject("minimum_initial_deposit_unmet");
       if (kind!=="protection" && !await allowsStagingProduct(client,account,instrument,authority.risk,kind))
         return reject("account_product_restricted");
+      const maintenanceBalance=kind==="protection" ? null :
+        await recordMaintenanceBalance(client,account,instrument,actor.customerId,actor.correlationId);
+      if (maintenanceBalance?.restricted) return save(reject("maintenance_balance_below_threshold"));
       if (authority.specification.orderTypes!==undefined && (!Array.isArray(authority.specification.orderTypes) ||
         !authority.specification.orderTypes.includes(kind))) return reject("order_type_unavailable");
       const fields=["specification_id","execution_policy_id","risk_policy_id","entitlement_id"];

@@ -6,6 +6,7 @@ import type { ApiContext } from "../context";
 import { audit, Database, lockActor } from "../database";
 import { PaymentEvidenceService, type VerifiedPayment } from "../entity-accounting";
 import { financeVersion } from "../fx";
+import { requireWithdrawalIdentity } from "../manual-identity";
 import { LedgerService } from "../ledger";
 import { evmAddress, type SigningBoundary } from "./evm";
 import { assetPolicy, chainPolicy, transactionLink, unitsPattern, valueAsset } from "./policy";
@@ -41,6 +42,7 @@ export class CryptoWithdrawals {
         if (previous.fingerprint!==fingerprint) throw new ConflictException("Withdrawal request key conflicts");
         return {id:previous.id,status:"pending_approval",mode:"local_test"};
       }
+      await requireWithdrawalIdentity(client,ctx.actor.id);
       const asset=await assetPolicy(client,input.assetId);
       const chain=await chainPolicy(client,asset.network);
       await requirePayouts(client,chain.id);
@@ -73,6 +75,7 @@ export class CryptoWithdrawals {
       const {rows:[request]}=await client.query("SELECT actor_id FROM vexel.crypto_withdrawals WHERE id=$1 FOR UPDATE",[id]);
       if (!request) throw new NotFoundException("Withdrawal not found");
       if (request.actor_id===ctx.actor.id) throw new ConflictException("Requester cannot approve a withdrawal");
+      if (decision==="approved") await requireWithdrawalIdentity(client,request.actor_id);
       const {rows:[existing]}=await client.query("SELECT decision,review_id FROM vexel.crypto_withdrawal_decisions WHERE withdrawal_id=$1",[id]);
       if (existing && (existing.decision!==decision || (decision==="approved" && existing.review_id!==reviewId))) throw new ConflictException("Withdrawal already has a decision");
       if (decision==="approved" && (!reviewId || !(await client.query(
@@ -108,6 +111,7 @@ export class CryptoWithdrawals {
       if (!request || request.decision==="rejected" || (requireApproval && request.decision!=="approved")) {
         throw new ConflictException("Manual withdrawal approval is required");
       }
+      await requireWithdrawalIdentity(client,request.actor_id);
       const details={customerId:request.actor_id,accountId:request.account_id,assetVersion:request.asset_version,
         destination:request.destination,units:request.atomic_units};
       if ((await client.query("SELECT 1 FROM vexel.crypto_withdrawal_failures WHERE withdrawal_id=$1",[id])).rowCount) {

@@ -4,7 +4,7 @@ import { AccountsService } from "./accounts";
 import { AdminService } from "./admin";
 import { AuthService, Public, Roles } from "./auth";
 import { Context, Correlation, type ApiContext } from "./context";
-import { AccountDto, AccountStatusDto, PaymentAmountDto, CustomerStatusDto, InstrumentDto, ListingDto, LoginDto, ProfileDto, RegisterDto, TransferDto, UserStatusDto } from "./dto";
+import { AccountDto, AccountStatusDto, PasswordDto, PaymentAmountDto, CustomerStatusDto, InstrumentDto, ListingDto, LoginDto, ProfileDto, RegisterDto, TransferDto, UserStatusDto } from "./dto";
 import { LedgerService } from "./ledger";
 
 const uuid = new ParseUUIDPipe({ version: "4" });
@@ -27,6 +27,9 @@ export class IdentityController {
 
   @Roles("customer") @Patch("me")
   updateProfile(@Context() context: ApiContext, @Body() input: ProfileDto) { return this.auth.updateProfile(context, input); }
+
+  @Roles("customer") @Throttle({ default: { limit: 8, ttl: 60_000 } }) @Post("auth/change-password")
+  changePassword(@Context() context:ApiContext,@Body() input:PasswordDto) { return this.auth.changePassword(context,input); }
 }
 
 @Roles("customer")
@@ -36,6 +39,9 @@ export class CustomerController {
 
   @Get("accounts")
   list(@Context() context: ApiContext) { return this.accounts.list(context); }
+
+  @Get("account-options")
+  options() { return this.accounts.options(); }
 
   @Post("accounts")
   create(@Context() context: ApiContext, @Body() input: AccountDto) { return this.accounts.create(context, input); }

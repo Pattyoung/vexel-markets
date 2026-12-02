@@ -2,6 +2,8 @@ import "reflect-metadata";
 import { Module, ValidationPipe } from "@nestjs/common";
 import { APP_GUARD, NestFactory } from "@nestjs/core";
 import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
+import { ManualIdentityController } from "./manual-identity";
+import { json } from "express";
 import { AccountsService } from "./accounts";
 import { AdminService } from "./admin";
 import { AccessGuard, AuthService } from "./auth";
@@ -33,7 +35,7 @@ import { MarketStore } from "./market/store";
 
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }])],
-  controllers: [IdentityController, CustomerController, AdminController, HealthController, MarketController, OrderController, DealingController, RiskController, AdminOrdersController, TradingAuthorityController, FinanceController, FinancingController, RoundingController, EntityAccountingController, CryptoCustomerController, CryptoTreasuryController, TradeAutomationController, TradeAutomationOperations],
+  controllers: [ManualIdentityController, IdentityController, CustomerController, AdminController, HealthController, MarketController, OrderController, DealingController, RiskController, AdminOrdersController, TradingAuthorityController, FinanceController, FinancingController, RoundingController, EntityAccountingController, CryptoCustomerController, CryptoTreasuryController, TradeAutomationController, TradeAutomationOperations],
   providers: [
     Database, AuthService, AccountsService, LedgerService, AdminService, MarketStore, MarketRuntime, OrderAdmission, DealingBook, ExecutionWriter, TradingAuthority, GovernedExecution, FxIngestion, FinancingService, PaymentEvidenceService, CryptoFunding, CryptoWithdrawals, TradeAutomation,
     { provide: EXECUTION_POLICY, useExisting: GovernedExecution },
@@ -47,6 +49,7 @@ export async function createApp(policy?: ExecutionPolicy) {
   if (process.env.TRADING_MODE !== "demo") throw new Error("TRADING_MODE must be demo");
   const app = await NestFactory.create(policy ? { module: AppModule, providers: [{ provide: EXECUTION_POLICY, useValue: policy }] } : AppModule, { logger: ["error", "warn"], abortOnError: false });
   app.getHttpAdapter().getInstance().disable("x-powered-by");
+  app.use("/v1/identity/verification", json({ limit: 350000 }));
   app.use(requestContext);
   app.setGlobalPrefix("v1");
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true, validationError: { target: false, value: false } }));

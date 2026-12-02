@@ -89,6 +89,7 @@ export async function portfolio(client: PoolClient, account: string) {
   SELECT trim_scale(pnl)::text AS "unrealizedPnl",trim_scale($2::numeric+pnl)::text AS equity,
     trim_scale($2::numeric+pnl-$3::numeric)::text AS "freeMargin",
     CASE WHEN $3::numeric>0 THEN jsonb_build_object('equity',trim_scale($2::numeric+pnl)::text,'usedMargin',$3::text) END AS "marginLevel",
+    CASE WHEN $3::numeric>0 THEN trim_scale(round(100*($2::numeric+pnl)/$3::numeric,2))::text END AS "marginLevelPercent",
     coalesce((SELECT jsonb_agg(to_jsonb(exposure) ORDER BY instrument) FROM exposure),'[]'::jsonb) AS exposure
   FROM totals`, [JSON.stringify(marks),balance.balance,balance.usedMargin]);
   return { ...balance, valuation: { ...valuation, valuedAt:cutoff.at, functionalCurrency:policy?.terms.functionalCurrency ?? "USD" } };

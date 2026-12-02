@@ -15,6 +15,10 @@ export class LoginDto {
 export class ProfileDto {
   @Transform(trim) @IsString() @Length(1, 80) displayName!: string;
 }
+export class PasswordDto {
+  @IsString() @Length(12,128) currentPassword!: string;
+  @IsString() @Length(12,128) newPassword!: string;
+}
 
 export class RegisterDto extends ProfileDto {
   @IsEmail() @Matches(/\.test$/i) @MaxLength(150) email!: string;

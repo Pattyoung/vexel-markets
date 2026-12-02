@@ -58,6 +58,23 @@ export class CryptoCustomerController {
 export class CryptoTreasuryController {
   constructor(private readonly db:Database,private readonly withdrawals:CryptoWithdrawals,private readonly funding:CryptoFunding) {}
 
+  @Get("deposits")
+  async deposits() {
+    const {rows}=await this.db.pool.query(`SELECT d.id,a.account_id,d.network,d.tx_hash,d.transfer_index,d.atomic_units::text,
+      coalesce(o.confirmations,0) AS confirmations,(n.terms->>'confirmations')::integer AS required_confirmations,
+      c.operation_id,
+      CASE WHEN EXISTS (SELECT 1 FROM vexel.crypto_chain_alerts e WHERE e.deposit_id=d.id) THEN 'review'
+        WHEN c.operation_id IS NOT NULL THEN 'credited'
+        WHEN d.atomic_units<(v.terms->>'minimum')::numeric THEN 'below_minimum'
+        WHEN coalesce(o.confirmations,0)<(n.terms->>'confirmations')::integer THEN 'confirming' ELSE 'detected' END AS status
+      FROM vexel.crypto_deposits d JOIN vexel.crypto_addresses a ON a.id=d.address_id
+      JOIN vexel.finance_versions n ON n.id=d.network_version JOIN vexel.finance_versions v ON v.id=d.asset_version
+      LEFT JOIN LATERAL (SELECT confirmations FROM vexel.crypto_deposit_observations WHERE deposit_id=d.id ORDER BY id DESC LIMIT 1) o ON true
+      LEFT JOIN vexel.crypto_deposit_credits x ON x.deposit_id=d.id
+      LEFT JOIN vexel.payment_consumptions c ON c.payment_id=x.payment_id ORDER BY d.detected_at DESC,d.id DESC LIMIT 100`);
+    return {mode:"local_test",deposits:rows};
+  }
+
   @Get("withdrawals")
   async list() {
     const {rows}=await this.db.pool.query(`SELECT w.id,w.network,w.destination,w.currency,w.reserved_amount::text,

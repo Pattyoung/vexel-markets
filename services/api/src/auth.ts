@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { Secret, TOTP } from "otpauth";
 import { audit, Database, lockSession } from "./database";
 import type { ApiContext, ApiRequest } from "./context";
-import type { LoginDto, ProfileDto, RegisterDto, Role } from "./dto";
+import type { LoginDto, PasswordDto, ProfileDto, RegisterDto, Role } from "./dto";
 
 const derive = promisify(scrypt);
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -115,6 +115,22 @@ export class AuthService {
       await client.query("UPDATE vexel.users SET display_name=$2 WHERE id=$1", [actor.id, input.displayName]);
       await audit(client, actor.id, "user.profile", "user", actor.id, correlation, { displayNameChanged: before.display_name !== input.displayName });
       return { id: actor.id, displayName: input.displayName, mode: "demo" };
+    });
+  }
+
+  async changePassword({actor,correlation}:ApiContext,input:PasswordDto) {
+    if (input.currentPassword===input.newPassword) throw new ConflictException("Choose a different password");
+    const {rows:[candidate]}=await this.db.pool.query("SELECT password_hash FROM vexel.users WHERE id=$1",[actor.id]);
+    if (!await passwordMatches(input.currentPassword,candidate?.password_hash)) throw new ForbiddenException("Current password is incorrect");
+    const replacement=await hashPassword(input.newPassword);
+    return this.db.transaction(async client=>{
+      const changed=await client.query(`UPDATE vexel.users SET password_hash=$2
+        WHERE id=$1 AND role='customer' AND status='active' AND password_hash=$3`,[actor.id,replacement,candidate.password_hash]);
+      if (!changed.rowCount) throw new ForbiddenException("Credentials changed; sign in again");
+      await lockSession(client,actor);
+      await client.query("DELETE FROM vexel.sessions WHERE user_id=$1",[actor.id]);
+      await audit(client,actor.id,"user.password_changed","user",actor.id,correlation,{sessionsRevoked:true});
+      return {mode:"demo",sessionsRevoked:true};
     });
   }
 }

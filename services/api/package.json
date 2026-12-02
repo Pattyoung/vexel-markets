@@ -1,7 +1,9 @@
 {
   "name": "@vexel/api",
   "private": true,
-  "engines": { "node": ">=22.13.0 <23" },
+  "engines": {
+    "node": ">=22.13.0 <23"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node dist/main.js",
@@ -22,6 +24,7 @@
     "class-transformer": "^0.5.1",
     "class-validator": "^0.14.2",
     "ethers": "6.15.0",
+    "express": "5.2.1",
     "otpauth": "^9.4.0",
     "pg": "^8.16.0",
     "reflect-metadata": "^0.2.2",

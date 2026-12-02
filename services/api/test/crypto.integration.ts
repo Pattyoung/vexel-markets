@@ -185,6 +185,13 @@ function mintFixture() {
   const destination=Wallet.createRandom().address;
   const withdrawal={assetId:native,destination,units:parseEther("0.1").toString()};
   const reqKey=randomUUID();
+  expect((await call(first+"/withdrawals",clients[0],withdrawal,reqKey)).status).toBe(409);
+  const submission=await call("/identity/verification",clients[0],{document:Buffer.from("%PDF-1.4\nfictional check").toString("base64")});
+  expect(submission.body).toMatchObject({status:"pending_review"});
+  const identity="/admin/identity/"+submission.body.id;
+  expect((await call(identity+"/document",clients[1])).status).toBe(403);
+  expect((await call(identity+"/review",finance,{decision:"approved",feedback:"Fictional test identity checked"})).status).toBe(403);
+  expect((await call(identity+"/review",ops,{decision:"approved",feedback:"Fictional test identity checked"})).body.status).toBe("approved");
   const request=await call(first+"/withdrawals",clients[0],withdrawal,reqKey);
   expect(request.body).toMatchObject({status:"pending_approval"});
   expect((await call(first+"/withdrawals",clients[0],withdrawal,reqKey)).body).toEqual(request.body);

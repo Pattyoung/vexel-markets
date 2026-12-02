@@ -49,3 +49,11 @@ Run the browser suites with the interactive stack stopped so the test runner can
 On Windows, run PostgreSQL from a normal terminal if a restricted launcher reports `uv_os_get_passwd`. If a port is busy, stop the process that owns it before launching. You can set `PLAYWRIGHT_CHANNEL=msedge` in the process environment to use installed Microsoft Edge. See [Acceptance tests](PLATFORM_ACCEPTANCE_TESTS.md) and [Readiness report](PLATFORM_READINESS_REPORT.md) for evidence and gaps.
 
 The client portal home and account overview link to staging in a new tab. Demo authentication stays in the portal; any open staging tab retains its own session. A new staging tab signs in independently. Deployments can configure the staging link with NEXT_PUBLIC_STAGING_TERMINAL_URL at build time.
+
+## Customer portal and manual verification
+
+The portal dashboard reads the selected demo account's ledger balance, portfolio valuation, positions, order decisions, active pending instructions and virtual transaction history from the API. Unavailable valuation fields remain unavailable. The account currency selector lists USD and additional currencies with effective registry entries. Account type and leverage remain controlled by existing server policy.
+
+For a local identity review, open the portal's Verification page and use a fictional PDF up to 256 KiB. Operations can download the test attachment and record an approval, rejection or request for additional information on the staff Verification page. Decisions and document access are audited. Keep real identity documents out of this environment. Native crypto withdrawal requests require approval of the customer's identity, then a distinct manual approval of the exact withdrawal. Virtual demo withdrawals are unaffected. The standalone staging identity database is separate.
+
+A password change requires the current password and revokes all demo sessions. Demo email verification and customer MFA enrollment remain unavailable. Staging uses its existing independent identity system.

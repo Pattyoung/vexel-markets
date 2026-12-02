@@ -18,6 +18,16 @@ export async function activeCustomer(client: PoolClient, userId: string): Promis
 export class AccountsService {
   constructor(private readonly db: Database) {}
 
+  async options() {
+    return this.db.transaction(async client => {
+      const {rows}=await client.query<{code:string}>(`SELECT DISTINCT scope AS code FROM vexel.effective_finance_versions
+        WHERE kind='currency' AND scope ~ '^[A-Z]{3}$' ORDER BY scope`);
+      const currencies=["USD"];
+      for (const {code} of rows) if (code!=="USD" && await currencyVersion(client,code)) currencies.push(code);
+      return {mode:"demo",currencies};
+    });
+  }
+
   async create({ actor, correlation }: ApiContext, input: AccountDto) {
     return this.db.transaction(async client => {
       await lockActor(client, actor);

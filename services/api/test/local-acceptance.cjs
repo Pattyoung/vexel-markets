@@ -161,6 +161,8 @@ async function main() {
       await require("./local-browser.cjs").verifyDemoBrowser({
         databaseUrl: process.env.DATABASE_URL, invitation: process.env.DEMO_INVITATION_CODE, password,
         artifactDirectory: path.join(root, "test-results", "local-acceptance"), channel: process.env.PLAYWRIGHT_CHANNEL,
+        staffEmail:demoEnv.DEMO_STAFF_EMAIL,
+        staffOtp:()=>require("../dist/auth").staffTotp(demoEnv.DEMO_STAFF_TOTP_SECRET).generate(),
       });
       console.log("Verified browser demo onboarding and virtual cash through the API and PostgreSQL.");
       return;

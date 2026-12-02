@@ -2,7 +2,7 @@ const { mkdir } = require("node:fs/promises");
 const { chromium, expect } = require("@playwright/test");
 const { Pool } = require("pg");
 
-async function verifyDemoBrowser({ databaseUrl, invitation, password, artifactDirectory, channel }) {
+async function verifyDemoBrowser({ databaseUrl, invitation, password, artifactDirectory, channel, staffEmail, staffOtp }) {
   const pool = new Pool({ connectionString: databaseUrl });
   let browser;
   try {
@@ -48,6 +48,42 @@ async function verifyDemoBrowser({ databaseUrl, invitation, password, artifactDi
     if (!/^75(?:\.0+)?$/.test(row?.balance)) throw new Error("Committed demo balance does not match the browser");
     await mkdir(artifactDirectory, { recursive: true });
     await page.screenshot({ path: artifactDirectory + "/demo-virtual-cash.png" });
+    await page.goto("http://localhost:3101/verification");
+    await page.getByLabel("Fictional verification PDF").setInputFiles({
+      name:"fictional.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.4\nfictional acceptance document"),
+    });
+    const uploaded=page.waitForResponse(value=>value.url().endsWith("/identity/verification") && value.request().method()==="POST");
+    await page.getByRole("button",{name:"Submit for review"}).click();
+    const upload=await uploaded;
+    if (!upload.ok()) throw new Error("Identity submission returned HTTP "+upload.status());
+    const {id:submission}=await upload.json();
+    await expect(page.getByText("Status · pending review")).toBeVisible({timeout:30000});
+    const staff=await browser.newPage();
+    await staff.goto("http://localhost:3103/verification");
+    await staff.getByLabel("Demo email").fill(staffEmail);
+    await staff.getByLabel("Demo password").fill(password);
+    await staff.getByLabel("Staff verification code").fill(staffOtp());
+    await staff.getByRole("button",{name:"Sign in",exact:true}).click();
+    await staff.getByLabel("Submission ID to review").fill(submission);
+    await staff.getByLabel("Decision (approved, rejected or more_information)").fill("approved");
+    await staff.getByLabel("Feedback to customer").fill("Fictional acceptance document reviewed");
+    await staff.getByRole("button",{name:"Record identity review"}).click();
+    await expect(staff.getByText("Staff review recorded.")).toBeVisible({timeout:30000});
+    await page.reload();
+    await expect(page.getByText("Status · approved")).toBeVisible({timeout:30000});
+    const {rows:[review]}=await pool.query(`SELECT r.decision,r.reviewer<>s.customer_actor AS independent,
+      EXISTS(SELECT 1 FROM vexel.audit_events a WHERE a.action='identity.reviewed' AND a.target_id=s.id) AS audited
+      FROM vexel.identity_reviews r JOIN vexel.identity_submissions s ON s.id=r.submission_id WHERE s.id=$1`,[submission]);
+    if (review?.decision!=="approved" || !review.independent || !review.audited) throw new Error("Expected a persisted independent and audited identity review");
+    await page.goto("http://localhost:3101/account-overview");
+    await expect(page.getByText(/Virtual balance · 75(?:\.0+)? USD/)).toBeVisible({timeout:30000});
+    await expect(page.getByRole("heading",{name:"Pending orders"})).toBeVisible();
+    await expect(page.getByText("Equity",{exact:true})).toBeVisible();
+    await page.getByRole("button",{name:"Create virtual USD account"}).click();
+    const accountSelector=page.getByRole("combobox",{name:/Demo account/});
+    await expect(accountSelector.locator("option")).toHaveCount(2,{timeout:30000});
+    await accountSelector.selectOption(account);
+    await expect(page.getByText(/Virtual balance · 75(?:\.0+)? USD/)).toBeVisible({timeout:30000});
 
     async function post(amount, route) {
       await page.goto("http://localhost:3101/" + route);

@@ -32,7 +32,7 @@ type Transaction={event_id:string;kind:string;amount:string;currency:string};
 type History={position_id:string;price:string;delta:string;pnl:string;commission:string;executed_at:string;
   fx_evidence?:{pnl:Conversion;commission:Conversion}};
 type Financing={id:string;cutoff:string;posted_at:string|null;evidence:{fx:Conversion;days:number}};
-type FinancingEstimate={status:string;amount?:string;currency?:string;pricedAt?:string;
+type FinancingEstimate={status:string;reason?:string;amount?:string;currency?:string;pricedAt?:string;
   windows?:{cutoff:string;days:number;rate:string;fx:Conversion}[]};
 type Instruction={id:string;kind:string;side:string;instrument_id:string;position_id:string|null;state:string;revision:number;
   terms:Record<string,string>;last_decision:string};
@@ -48,11 +48,19 @@ function conversionText(evidence:Conversion){
   return `${evidence.sourceAmount} ${evidence.sourceCurrency} → ${evidence.amount} ${evidence.currency}${rates.length ? " · "+rates.join(" · ") : ""}`;
 }
 
-async function liveRequest<T>(path:string,access?:string,body?:Record<string,string>,key?:string):Promise<T>{
+const financingReasons:Record<string,string>={
+  pricing_or_account_unavailable:"An eligible account and a current executable test quote are required.",
+  configuration_unavailable:"Approved financing terms are unavailable for this instrument.",
+  invalid_estimate_inputs:"Check the order side and holding period.",
+  no_configured_rollover:"No approved rollover is scheduled for the selected holding period.",
+  fx_unavailable:"Approved FX evidence is missing or stale.",
+};
+
+async function liveRequest<T>(path:string,access?:string,body?:Record<string,string>,key?:string,signal?:AbortSignal):Promise<T>{
   const response=await fetch("/v1/live/"+path,{cache:"no-store",method:body ? "POST" : "GET",
     headers:{...(access ? {Authorization:"Bearer "+access} : {}),...(body ? {"Content-Type":"application/json"} : {}),
       ...(key ? {"Idempotency-Key":key} : {})},
-    body:body ? JSON.stringify(body) : undefined});
+    body:body ? JSON.stringify(body) : undefined,signal});
   if (!response.ok) throw new Error("Live service request failed");
   return response.json();
 }
@@ -81,9 +89,11 @@ export function LiveTerminal(){
   const [editing,setEditing]=useState<Instruction>();
   const [protection,setProtection]=useState<Position>();
   const [pinned,setPinned]=useState<TestQuote>();
-  const [estimate,setEstimate]=useState<{status:string;margin?:string;commission?:string;currency?:string;financing?:FinancingEstimate;
+  type Estimate={status:string;margin?:string;commission?:string;currency?:string;financing?:FinancingEstimate;
     maintenanceMargin?:string|null;
-    portfolio?:{pendingMargin:string;projected:{equity:string;usedMargin:string;availableMargin:string}|null}}>();
+    portfolio?:{pendingMargin:string;projected:{equity:string;usedMargin:string;availableMargin:string}|null}};
+  const [estimateResult,setEstimateResult]=useState<{key:string;value?:Estimate;error?:true}>();
+  const [estimateRetry,retryEstimate]=useState(0);
   const [holdingDays,setHoldingDays]=useState("");
   const [closing,setClosing]=useState<Position>();
   const pending=useRef<{fingerprint:string;key:string;path:string;body:Record<string,string> }|undefined>(undefined);
@@ -154,14 +164,20 @@ export function LiveTerminal(){
   },[staging,session,selectedInstrument,frame,displayQuote]);
 
   const selectedAccount=account?.account_id;
+  const accessToken=session?.accessToken;
+  const estimateKey=JSON.stringify([selectedAccount,selectedInstrument,lots,side,holdingDays,displayQuote,Boolean(accessToken),estimateRetry]);
+  const currentEstimate=estimateResult?.key===estimateKey ? estimateResult : undefined;
+  const estimate=accessToken && displayQuote ? currentEstimate?.value : undefined;
   useEffect(()=>{
-    setEstimate(undefined);
-    if (!staging || !session || !selectedAccount || !selectedInstrument || !lots) return;
-    let active=true;
-    const timer=setTimeout(()=>void liveRequest<typeof estimate>("accounts/"+selectedAccount+"/estimate",session.accessToken,
-      {instrument:selectedInstrument,lots,side,holdingDays}).then(result=>{if(active)setEstimate(result);}).catch(()=>{}),200);
-    return ()=>{active=false;clearTimeout(timer);};
-  },[staging,session,selectedAccount,selectedInstrument,lots,side,holdingDays,displayQuote]);
+    if (!staging || !accessToken || !selectedAccount || !selectedInstrument || !lots || !displayQuote) return;
+    const controller=new AbortController();
+    const timer=setTimeout(()=>void liveRequest<Estimate>("accounts/"+selectedAccount+"/estimate",accessToken,
+      {instrument:selectedInstrument,lots,side,holdingDays},undefined,
+      AbortSignal.any([controller.signal,AbortSignal.timeout(12000)]))
+      .then(value=>{if(!controller.signal.aborted)setEstimateResult({key:estimateKey,value});})
+      .catch(()=>{if(!controller.signal.aborted)setEstimateResult({key:estimateKey,error:true});}),200);
+    return ()=>{clearTimeout(timer);controller.abort();};
+  },[staging,accessToken,selectedAccount,selectedInstrument,lots,side,holdingDays,displayQuote,estimateKey]);
 
   async function authenticate(event:FormEvent<HTMLFormElement>){
     event.preventDefault();setSubmitting(true);setMessage("");
@@ -331,13 +347,23 @@ export function LiveTerminal(){
                   <option value="30">30 days</option>
                 </select>
               </label>
-              {estimate?.financing?.status==="estimated"
-                ? <div><p>Estimated financing {estimate.financing.amount} {estimate.financing.currency} across configured rollovers</p>
-                    <p>Rates as of {estimate.financing.pricedAt ? new Date(estimate.financing.pricedAt).toISOString() : "unavailable"}</p>
-                    {estimate.financing.windows?.map(window=><p key={window.cutoff}>{new Date(window.cutoff).toISOString()}
-                      {" · "}{window.days} chargeable days · {conversionText(window.fx)}</p>)}</div>
-                : estimate && <p>Financing estimate unavailable</p>}
             </>}
+            <div aria-label="Financing estimate" aria-live="polite">
+              {!spec ? <p>Financing estimate unavailable. Approved instrument terms are required.</p>
+                : spec.financing==="none" ? <p>Financing does not apply under this instrument specification.</p>
+                : !displayQuote || !account?.eligible ? <p>Financing estimate unavailable. {financingReasons.pricing_or_account_unavailable}</p>
+                : !lots ? <p>Enter volume to estimate financing.</p>
+                : currentEstimate?.error ? <><p>Financing estimate could not be loaded.</p>
+                  <button type="button" className="action" onClick={()=>retryEstimate(attempt=>attempt+1)}>Retry estimate</button></>
+                : !currentEstimate ? <p>Calculating financing estimate…</p>
+                : estimate?.financing?.status==="estimated"
+                  ? <div><p>Estimated financing {estimate.financing.amount} {estimate.financing.currency} across configured rollovers</p>
+                      <p>{estimate.financing.amount?.startsWith("-") ? "Estimated charge" : estimate.financing.amount==="0" ? "Estimated net zero" : "Estimated credit"} · Rates as of {estimate.financing.pricedAt ? new Date(estimate.financing.pricedAt).toISOString() : "unavailable"}</p>
+                      {estimate.financing.windows?.map(window=><p key={window.cutoff}>{new Date(window.cutoff).toISOString()}
+                        {" · Rate "}{window.rate} · {window.days} chargeable days · {conversionText(window.fx)}</p>)}</div>
+                  : <p>Financing estimate unavailable. {estimate?.status==="invalid_volume" ? "Enter a valid instrument volume."
+                    : financingReasons[estimate?.financing?.reason ?? ""] ?? "Approved financing terms could not be resolved."}</p>}
+            </div>
             <button className="action" disabled={!account?.eligible || !orderQuote || estimate?.status!=="estimated" || submitting}
               onClick={()=>{if(orderQuote)void submit("orders",{type:"market",side,lots,instrument:orderQuote.instrumentId,quote:orderQuote.quoteId,
                 price:side==="buy" ? orderQuote.ask : orderQuote.bid});}}>Submit test market order</button>

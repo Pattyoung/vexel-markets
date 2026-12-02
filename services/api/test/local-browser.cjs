@@ -24,6 +24,15 @@ async function verifyDemoBrowser({ databaseUrl, invitation, password, artifactDi
     await credentials();
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page.getByText("Signed in to the demo.")).toBeVisible({ timeout: 30000 });
+    await page.goto("http://localhost:3101/");
+    const staging = page.getByRole("link", { name: "Open staging terminal (new tab)" });
+    await expect(staging).toHaveAttribute("href", "http://localhost:3102/live");
+    const popup = page.waitForEvent("popup");
+    await staging.click();
+    const trading = await popup;
+    await expect(trading.getByRole("heading", { name: "Live account terminal" })).toBeVisible({ timeout: 30000 });
+    await expect(trading.getByRole("button", { name: "Continue" })).toBeVisible();
+    await trading.close();
     await page.goto("http://localhost:3101/deposits");
     const created = page.waitForResponse(value => value.url().endsWith("/api/demo/accounts") && value.request().method() === "POST");
     await page.getByRole("button", { name: "Create virtual USD account" }).click();

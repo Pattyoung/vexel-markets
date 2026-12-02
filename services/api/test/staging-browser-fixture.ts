@@ -9,7 +9,8 @@ import type { stagingTerminal as StagingTerminal } from "../src/live/staging-htt
 
 export {WebSocket};
 export async function browserStaging(connectionString:string,origin:string|string[],source?:typeof StagingTerminal, portfolio=false,
-  fx?:{currency:string;primaryProfit:string;secondaryProfit:string;financingCutoff?:Date;functionalPosting?:boolean;exposures?:boolean;maxAgeMs?:number},
+  fx?:{currency:string;primaryProfit:string;secondaryProfit:string;financingCutoff?:Date;futureFinancingCutoff?:Date;
+    functionalPosting?:boolean;exposures?:boolean;maxAgeMs?:number},
   riskOptions?:{reserve?:boolean;portfolioLiquidation?:boolean;currencyExposure?:boolean;tickContract?:boolean;closedPrimary?:boolean;
     tiered?:boolean;accountPortfolio?:boolean}){
   const load=createRequire(__filename);
@@ -100,7 +101,8 @@ export async function browserStaging(connectionString:string,origin:string|strin
         commissionPerLot:"2",financing:fx?.financingCutoff && assetClass==="forex" ? {
           method:"cash_per_lot",currency:"EUR",longRate:"1.25",shortRate:"-2",precision:2,rounding:"half_away_from_zero",
           timezone:"UTC",weekends:"calendar",holidays:[],
-          windows:[{business_date:fx.financingCutoff.toISOString().slice(0,10),cutoff:fx.financingCutoff.toISOString(),days:3}],
+          windows:[fx.financingCutoff,fx.futureFinancingCutoff].filter((cutoff):cutoff is Date=>Boolean(cutoff))
+            .map(cutoff=>({business_date:cutoff.toISOString().slice(0,10),cutoff:cutoff.toISOString(),days:3})),
         } : "none",profitCurrency,
         ...(fx ? {baseCurrency:"GBP",quoteCurrency:"EUR",commission:{method:"per_lot",amount:"2",currency:"EUR"},
           ...(riskOptions?.currencyExposure ? {exposureModel:"base_quote_v1"} : {}),

@@ -1,5 +1,6 @@
 import { expect,test,type Page } from "@playwright/test";
 import { browserStaging,WebSocket } from "../../services/api/test/staging-browser-fixture";
+import { reconcileLiveAccount } from "../../services/api/src/live/reconcile";
 
 async function connectTerminal(page:Page,port:number,origin:string){
   await page.route("**/v1/live/**",async route=>{
@@ -27,9 +28,10 @@ test("customer sees a posted rollover and its conversion evidence in the termina
   // Warm the browser route before starting the fixture's accounting clock.
   await page.goto(origin+"/live");
   await expect(page.getByRole("heading",{name:"Live account terminal"})).toBeVisible();
-  const financingCutoff=new Date(Date.now()+32000);
+  const financingCutoff=new Date(Date.now()+40000);
+  const futureFinancingCutoff=new Date(financingCutoff.getTime()+86400000);
   const fixture=await browserStaging(database!,origin,undefined,true,
-    {currency:"USD",primaryProfit:"EUR",secondaryProfit:"EUR",financingCutoff,maxAgeMs:60000});
+    {currency:"USD",primaryProfit:"EUR",secondaryProfit:"EUR",financingCutoff,futureFinancingCutoff,maxAgeMs:120000});
   try {
     const base="http://127.0.0.1:"+fixture.port+"/v1/live/";
     const email="staging-financing-browser@example.test",password="staging-fixture-password";
@@ -53,14 +55,26 @@ test("customer sees a posted rollover and its conversion evidence in the termina
     await page.getByRole("button",{name:"Continue"}).click();
     await page.getByLabel("Trading account").selectOption(fixture.account);
     await page.getByRole("button",{name:/STAGE-CFD/}).click();
-    await page.getByLabel("Volume (lots)").fill("1");
-    await expect(page.getByText("Estimated financing 4.13 USD across configured rollovers")).toBeVisible();
-    await page.getByLabel("Estimated holding period").selectOption("7");
-    await expect(page.getByText("Estimated financing 4.13 USD across configured rollovers")).toBeVisible();
     await expect(page.getByRole("heading",{name:"Financing history"})).toBeVisible();
     await expect(page.getByText(/Posted · .*3 chargeable days · 3.75 EUR → 4.13 USD · EUR\/USD bid 1.1/))
-      .toBeVisible({timeout:45000});
+      .toBeVisible({timeout:55000});
     await expect(page.getByText(/financing · 4.13 USD/)).toBeVisible();
+    // The next estimate uses a different approved window, so posting cannot consume the estimate's only window.
+    await page.route("**/estimate",route=>route.abort(),{times:1});
+    await page.getByLabel("Volume (lots)").fill("1");
+    await expect(page.getByText("Financing estimate could not be loaded.")).toBeVisible();
+    const estimateResponse=page.waitForResponse(response=>response.url().endsWith("/estimate") && response.ok());
+    await page.getByRole("button",{name:"Retry estimate"}).click();
+    const {financing}=await (await estimateResponse).json();
+    expect(financing).toMatchObject({status:"estimated",amount:"4.13",currency:"USD",windows:[{rate:"1.25",days:3}]});
+    expect(new Date(financing.windows[0].cutoff).toISOString()).toBe(futureFinancingCutoff.toISOString());
+    await expect(page.getByText("Estimated financing 4.13 USD across configured rollovers")).toBeVisible();
+    await expect(page.getByText(/Rate 1.25 · 3 chargeable days/)).toBeVisible();
+    const client=await fixture.owner.connect();
+    try {
+      expect(await reconcileLiveAccount(client,fixture.account)).toMatchObject({reconciled:true,exceptions:[]});
+      expect((await client.query("SELECT count(*)::int AS count FROM vexel_live.financing_postings")).rows[0].count).toBe(1);
+    } finally {client.release();}
   } finally {await fixture.close();}
 });
 

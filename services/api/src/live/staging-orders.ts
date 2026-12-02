@@ -228,7 +228,9 @@ export class StagingOrders {
       JOIN vexel_live.charts c ON c.id=b.chart_id AND c.active_window @> clock_timestamp()
       WHERE q.instrument_id=$2`,[account,instrument]);
     if (!row || !verifiedQuote(row) || !row.multiplier ||
-      (!row.spec.fx && row.spec.profitCurrency!==row.currency)) return {status:"unavailable"};
+      (!row.spec.fx && row.spec.profitCurrency!==row.currency)) return {status:"unavailable",financing:{
+        status:"unavailable",reason:"pricing_or_account_unavailable",
+      }};
     const [min,max,step]=[row.spec.minLots,row.spec.maxLots,row.spec.lotStep].map(atoms);
     if (!min || !max || !step || quantity<min || quantity>max || quantity%step) return {status:"invalid_volume"};
     const {rows:[estimate]}=await this.pool.query(`WITH fee AS (
@@ -269,6 +271,9 @@ export class StagingOrders {
 
   private async estimateFinancing(row:Record<string,any>,lots:string,side:string,holdingDays:string) {
     if (row.spec.financing==="none") return {status:"not_applicable"};
+    const {rows:[configuration]}=await this.pool.query(
+      "SELECT vexel_live.valid_financing($1::jsonb) AS valid",[JSON.stringify(row.spec.financing ?? null)]);
+    if (!configuration.valid) return {status:"unavailable",reason:"configuration_unavailable"};
     if (!["buy","sell"].includes(side) || (holdingDays!=="" && !/^(?:[1-9]|[12][0-9]|30)$/.test(holdingDays))) {
       return {status:"unavailable",reason:"invalid_estimate_inputs"};
     }
@@ -277,7 +282,7 @@ export class StagingOrders {
         $4::uuid AS version,$5::text AS currency,$6::int AS precision,$7::int AS horizon
     ), schedule AS (
       SELECT i.*,w.* FROM inputs i CROSS JOIN LATERAL vexel_live.financing_windows(spec->'financing') w
-      WHERE vexel_live.valid_financing(spec->'financing') AND cutoff>as_of AND days>0
+      WHERE cutoff>as_of AND days>0
         AND (horizon IS NULL OR cutoff<=as_of+horizon*interval '24 hours')
       ORDER BY cutoff LIMIT (SELECT CASE WHEN horizon IS NULL THEN 1 ELSE 32 END FROM inputs)
     ), estimate AS (

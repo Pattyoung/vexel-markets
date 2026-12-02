@@ -121,6 +121,8 @@ try {
           (SELECT count(*) FROM vexel.crypto_withdrawal_decisions) AS crypto_decisions,
           (SELECT count(*) FROM vexel.identity_submissions) AS identity_submissions,
           (SELECT count(*) FROM vexel.identity_reviews) AS identity_reviews,
+          (SELECT count(*) FROM vexel.identity_document_objects) AS identity_document_objects,
+          (SELECT count(*) FROM vexel.identity_document_events) AS identity_document_events,
           (SELECT sum(balance)::text FROM vexel.account_balances) AS balance`);
         return JSON.stringify(row);
       } finally { await client.end(); }

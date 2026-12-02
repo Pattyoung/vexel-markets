@@ -32,7 +32,9 @@ async function verifyStagingBrowser({channel,password,account,closeAmount,publis
     const {otpUri}=await (await setup).json();
     const generator=new TOTP({secret:Secret.fromBase32(new URL(otpUri).searchParams.get("secret")),period:30,digits:6});
     await page.getByLabel("Confirmation code").fill(generator.generate({timestamp:Date.now()-30000}));
+    const confirmed=page.waitForResponse(response=>response.url().endsWith("/security/mfa/confirm") && response.ok());
     await page.getByRole("button",{name:"Confirm authenticator"}).click();
+    const enrollment=await (await confirmed).json();
     await expect(page.getByText("Authenticator enabled. Sign in again.")).toBeVisible({timeout:30000});
     await page.getByLabel("Email",{exact:true}).fill("taylor@example.test");
     await page.getByLabel("Password",{exact:true}).fill(password);
@@ -41,6 +43,18 @@ async function verifyStagingBrowser({channel,password,account,closeAmount,publis
     await expect(page.getByLabel("Staging trading account")).toHaveValue(account,{timeout:30000});
     await page.getByRole("button",{name:"Sign out of staging"}).click();
     await expect(page.getByLabel("Email",{exact:true})).toBeVisible();
+    await page.getByLabel("Action",{exact:true}).selectOption("recover-mfa");
+    await page.getByLabel("Email",{exact:true}).fill("taylor@example.test");
+    await page.getByLabel("Password",{exact:true}).fill(password);
+    await page.getByLabel("One-time recovery code").fill(enrollment.recoveryCodes[0]);
+    const recovery=page.waitForResponse(response=>response.url().endsWith("/auth/recover-mfa") && response.ok());
+    await page.getByRole("button",{name:"Continue",exact:true}).click();
+    const replacement=await (await recovery).json();
+    const replacementGenerator=new TOTP({secret:Secret.fromBase32(new URL(replacement.otpUri).searchParams.get("secret")),period:30,digits:6});
+    await page.getByText(/Replacement authenticator key/).waitFor();
+    await page.getByLabel("Authenticator code",{exact:true}).fill(replacementGenerator.generate({timestamp:Date.now()-30000}));
+    await page.getByRole("button",{name:"Continue",exact:true}).click();
+    await expect(page.getByText("Authenticator replaced. Save your new recovery codes and sign in.")).toBeVisible({timeout:30000});
     await page.goto("http://localhost:3102/live?account="+account);
     await expect(page.getByRole("button",{name:"Continue"})).toBeVisible({timeout:30000});
   } finally {await browser.close();}

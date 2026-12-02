@@ -96,7 +96,7 @@ export function StagingPortal({preferredAccount}:{preferredAccount?:string}) {
     const {action,...form}=Object.fromEntries(new FormData(event.currentTarget).entries()) as Record<string,string>;
     try {
       const result=await request<{otpUri?:string;recoveryCodes?:string[]}>("auth/"+action,form);
-      if (action==="login") {setRecoveryCodes(undefined);refresh(value=>value+1);}
+      if (action==="login") {setRecoveryCodes(undefined);setRecoveryAuthenticator("");refresh(value=>value+1);}
       else if (action==="recover-mfa") {
         setRecoveryAuthenticator(result.otpUri ?? "");
         setRecoveryCodes(result.recoveryCodes);

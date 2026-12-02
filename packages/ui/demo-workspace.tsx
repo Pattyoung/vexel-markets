@@ -275,7 +275,7 @@ function IdentityWorkspace({page,onSessionEnd}:{page:string;onSessionEnd:()=>voi
       <Readout data={verification.data}>{value=>{
         const latest=value.verification as Row;
         return <><p role="status">Status · {show(latest.status).replaceAll("_"," ")}</p>
-          {latest.feedback && <p>Staff feedback · {show(latest.feedback)}</p>}
+          {typeof latest.feedback==="string" && <p>Staff feedback · {latest.feedback}</p>}
           {["not_submitted","rejected","more_information"].includes(String(latest.status)) &&
             <form className="stack" onSubmit={submit}>
               <label className="field">Fictional verification PDF<input type="file" accept=".pdf,application/pdf" required
@@ -334,13 +334,15 @@ function AutomatedOrders({account,post}:{account:string;post:Post}) {
 function NativeFunding({account,deposit,post,refresh}:{account:string;deposit:boolean;post:Post;refresh:()=>void}) {
   const root=`accounts/${account}/crypto/`;
   const assets=useData(root+"assets");
-  const history=useData(root+(deposit ? "deposits" : "withdrawals"));
+  const history=useData(root+(deposit ? "deposits" : "withdrawals"),10000);
   const [selected,setSelected]=useState("");
   const [instructions,setInstructions]=useState<Row>();
   const [notice,setNotice]=useState("");
   const options=rowsFrom(assets.data.value ?? {},"assets");
   const chosen=options.find(asset=>asset.id===selected) ?? options[0];
-  if (!chosen) return null;
+  if (!chosen) return <Panel title="Native crypto · Local test">
+    <Readout data={assets.data}>{()=> <p>No approved local test assets or networks are available for this account.</p>}</Readout>
+  </Panel>;
   const assetId=String(chosen.id);
   const update=()=>{history.reload();refresh();};
   return <Panel title={deposit ? "Native crypto deposit · LOCAL TEST" : "Native crypto withdrawal · LOCAL TEST"}>
@@ -357,7 +359,8 @@ function NativeFunding({account,deposit,post,refresh}:{account:string;deposit:bo
       <ActionForm label="Check transaction" fields={[{name:"hash",label:"On-chain transaction hash",pattern:"0x[0-9a-f]{64}"}]}
         run={async ({hash})=>{await request(root+"detect",{assetId,hash});history.reload();return "Node verification refreshed.";}} />
     </> : <>
-      <p className="fine">Every request requires manual approval before signing. The network fee estimate appears when processing begins.</p>
+      <p className="fine">An approved identity review is required before requesting a native withdrawal. Operations must separately approve the exact transaction before signing or broadcast.</p>
+      <a href="/verification">Check identity verification</a>
       <ActionForm label="Request withdrawal" fields={[{name:"destination",label:"Destination address",pattern:"0x[0-9a-fA-F]{40}"},
         {name:"units",label:"Amount in atomic units",pattern:"[1-9][0-9]{0,77}"}]}
         run={async values=>{const result=await post(root+"withdrawals",{...values,assetId});update();return `Awaiting manual approval · ${show(result.id)}`;}} />

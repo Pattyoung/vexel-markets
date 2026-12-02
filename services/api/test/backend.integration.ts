@@ -186,6 +186,10 @@ test("posts the virtual lifecycle once, protects account scope and survives conc
   ]);
 
   expect((await request("/auth/logout", { method: "POST", token: owner.token })).status).toBe(200);
+  const change=await request("/auth/change-password",{method:"POST",token:other.token,
+    body:{currentPassword:password,newPassword:"replacement-demo-fixture"}});
+  expect(change.body).toMatchObject({sessionsRevoked:true});
+  expect((await request("/me",{token:other.token})).status).toBe(401);
   expect((await request("/me", { token: owner.token })).status).toBe(401);
 });
 

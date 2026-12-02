@@ -60,15 +60,20 @@ test("customer sees a posted rollover and its conversion evidence in the termina
       .toBeVisible({timeout:55000});
     await expect(page.getByText(/financing · 4.13 USD/)).toBeVisible();
     // The next estimate uses a different approved window, so posting cannot consume the estimate's only window.
-    await page.route("**/estimate",route=>route.abort(),{times:1});
-    await page.getByLabel("Volume (lots)").fill("1");
+    let interrupted=false;
+    await page.route("**/estimate",route=>{
+      if (interrupted || route.request().postDataJSON()?.lots!=="2") return route.fallback();
+      interrupted=true;
+      return route.abort();
+    });
+    await page.getByLabel("Volume (lots)").fill("2");
     await expect(page.getByText("Financing estimate could not be loaded.")).toBeVisible();
     const estimateResponse=page.waitForResponse(response=>response.url().endsWith("/estimate") && response.ok());
     await page.getByRole("button",{name:"Retry estimate"}).click();
     const {financing}=await (await estimateResponse).json();
-    expect(financing).toMatchObject({status:"estimated",amount:"4.13",currency:"USD",windows:[{rate:"1.25",days:3}]});
+    expect(financing).toMatchObject({status:"estimated",amount:"8.25",currency:"USD",windows:[{rate:"1.25",days:3}]});
     expect(new Date(financing.windows[0].cutoff).toISOString()).toBe(fixture.futureFinancingCutoff!.toISOString());
-    await expect(page.getByText("Estimated financing 4.13 USD across configured rollovers")).toBeVisible();
+    await expect(page.getByText("Estimated financing 8.25 USD across configured rollovers")).toBeVisible();
     await expect(page.getByText(/Rate 1.25 · 3 chargeable days/)).toBeVisible();
     const client=await fixture.owner.connect();
     try {

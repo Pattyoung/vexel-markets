@@ -1,5 +1,5 @@
 import { lockStagingPortfolio } from "./staging-quotes";
-import { allowsStagingProduct } from "./staging-accounts";
+import { allowsStagingProduct,initialDepositMet } from "./staging-accounts";
 import { createHash,randomUUID } from "node:crypto";
 import type { Pool,PoolClient } from "pg";
 import { triggerDecision,type InstructionKind,type TriggerTerms } from "../execution/triggers";
@@ -91,6 +91,7 @@ export class StagingInstructions {
       const marks=await this.marks(client);
       const mark=marks.find(q=>q.instrumentId===instrument);
       if (!authority || !mark) return reject("automation_authority_unavailable");
+      if (kind!=="protection" && !await initialDepositMet(client,account)) return reject("minimum_initial_deposit_unmet");
       if (kind!=="protection" && !await allowsStagingProduct(client,account,instrument,authority.risk,kind))
         return reject("account_product_restricted");
       if (authority.specification.orderTypes!==undefined && (!Array.isArray(authority.specification.orderTypes) ||

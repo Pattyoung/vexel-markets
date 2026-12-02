@@ -101,7 +101,8 @@ export class LiveCustomerApi {
         await this.auth.accessEvent(actor,"staging_accounts_inspected",correlation);
         const {rows}=await this.pool.query(`SELECT a.account_id,a.customer_id,a.legal_entity,a.currency,
           a.eligible,a.decision,a.valid_until,c.policy_id,c.account_type,
-          vexel_live.current_product_leverage(a.account_id,clock_timestamp()) AS leverage
+          vexel_live.current_product_leverage(a.account_id,clock_timestamp()) AS leverage,
+          vexel_live.staging_initial_deposit(a.account_id) AS "initialDeposit"
           FROM vexel_live.current_account_eligibility a JOIN vexel_live.staging_account_configurations c USING(account_id)
           ORDER BY a.account_id LIMIT 100`);
         reply(response,200,{environment:this.environment,role:actor.role,rows});return true;
@@ -374,6 +375,7 @@ export class LiveCustomerApi {
     return (await this.pool.query(`SELECT a.account_id,a.currency,a.eligible,a.decision,b.balance::text,
       c.policy_id AS "productPolicyId",c.account_type AS "accountType",
       vexel_live.current_product_leverage(a.account_id,clock_timestamp()) AS leverage,
+      vexel_live.staging_initial_deposit(a.account_id) AS "initialDeposit",
       m.used_margin::text,CASE WHEN m.open_positions=0 THEN b.balance::text END AS equity,
       CASE WHEN m.open_positions=0 THEN b.balance::text END AS free_margin,'blocked' AS trading
       FROM vexel_live.current_account_eligibility a JOIN vexel_live.balances b USING(account_id)

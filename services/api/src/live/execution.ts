@@ -7,7 +7,7 @@ import { reconcileLiveAccount } from "./reconcile";
 import { postExposureJournals } from "./fx-exposure";
 import { sharedPortfolioLiquidation } from "./portfolio-policy";
 import { portfolioSnapshot,type PortfolioSnapshot } from "./account-portfolio";
-import { allowsStagingProduct } from "./staging-accounts";
+import { allowsStagingProduct,initialDepositMet } from "./staging-accounts";
 
 export type LiveOrder = ExecutionRequest & { requestKey:string; acceptedOfferId?:string };
 type Actor = { customerId:string; correlationId:string };
@@ -152,6 +152,7 @@ export class LiveExecution {
     if (!authority) return reject("instrument_authority_unavailable");
     const instruction=instructionId ? (await client.query(
       "SELECT kind FROM vexel_live.staging_instructions WHERE id=$1 AND account_id=$2",[instructionId,order.account])).rows[0] : undefined;
+    if (!order.positionId && !await initialDepositMet(client,order.account)) return reject("minimum_initial_deposit_unmet");
     if (!order.positionId && !await allowsStagingProduct(client,order.account,order.instrument,authority.risk,instruction?.kind ?? "market"))
       return reject("account_product_restricted");
     const {rows:[quote]}=await client.query(`SELECT q.*,trim_scale(q.bid)::text AS bid,trim_scale(q.ask)::text AS ask,

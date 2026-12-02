@@ -11,13 +11,19 @@ export function validAccountProduct(terms:Record<string,unknown>) {
   const {accountType,legalEntity,currencies,leverages,minimumLeverage,maximumLeverage,maximumAccounts,customerIds}=terms;
   const known=["accountType","legalEntity","currencies","leverages","minimumLeverage","maximumLeverage","maximumAccounts","customerIds",
     "marginModel","maintenanceFraction","commission","jurisdiction","jurisdictionMaxLeverage","assetClass","instruments","assetClassLeverage",
-    "leverageChanges","minimumBalance"];
+    "leverageChanges","minimumBalance","minimumInitialDeposit","deferredCommission"];
   return Object.keys(terms).every(key=>known.includes(key))
     && validProductScope(terms)
+    && (terms.deferredCommission===undefined || (terms.deferredCommission==="receivable_v1" && validCommission(terms.commission)))
     && (terms.leverageChanges===undefined || (terms.leverageChanges==="new_exposure_v1" && terms.marginModel==="notional_v1"))
     && typeof accountType==="string" && /^[a-z][a-z0-9_-]{1,49}$/.test(accountType)
     && typeof legalEntity==="string" && /^[a-z][a-z0-9_-]{1,79}$/.test(legalEntity)
     && Array.isArray(currencies) && currencies.length>0 && currencies.every(value=>typeof value==="string" && currencyCode.test(value))
+    && (terms.minimumInitialDeposit===undefined || (terms.minimumInitialDeposit!==null
+      && typeof terms.minimumInitialDeposit==="object" && !Array.isArray(terms.minimumInitialDeposit)
+      && Object.keys(terms.minimumInitialDeposit).length===currencies.length
+      && Object.entries(terms.minimumInitialDeposit).every(([currency,amount])=>
+        currencies.includes(currency) && typeof amount==="string" && /^[0-9]{1,16}(\.\d{1,10})?$/.test(amount))))
     && (terms.minimumBalance===undefined || (terms.minimumBalance!==null && typeof terms.minimumBalance==="object"
       && !Array.isArray(terms.minimumBalance) && Object.entries(terms.minimumBalance).every(([currency,amount])=>
         currencies.includes(currency) && typeof amount==="string" && /^[0-9]{1,16}(\.\d{1,10})?$/.test(amount))))
@@ -111,6 +117,15 @@ export async function allowsStagingProduct(client:PoolClient,account:string,inst
     permitsMember(config.terms,instrument,config.asset_class,config.leverage,orderType) &&
     (!orderType || !config.terms.minimumBalance || config.balance_floor_met) &&
     (!config.terms.jurisdiction || config.terms.jurisdiction===await currentJurisdiction(client,config.customer_id)));
+}
+
+export async function initialDepositMet(client:PoolClient,account:string) {
+  const {rows:[row]}=await client.query(`SELECT coalesce(
+    (vexel_live.staging_initial_deposit($1)->>'met')::boolean,
+    NOT EXISTS(SELECT 1 FROM vexel_live.staging_account_configurations c
+      JOIN vexel_live.trading_versions p ON p.id=c.policy_id WHERE c.account_id=$1 AND p.terms ? 'minimumInitialDeposit')
+  ) AS met`,[account]);
+  return row.met===true;
 }
 
 export class StagingAccounts {
@@ -232,6 +247,7 @@ export class StagingAccounts {
       return leverages.length ? {id,instrumentId,accountType:terms.accountType,currencies:terms.currencies,leverages,
         marginModel:terms.marginModel ?? "instrument",maintenanceFraction:terms.maintenanceFraction,
         commission:terms.commission,jurisdiction:terms.jurisdiction,leverageChanges:terms.leverageChanges,minimumBalance:terms.minimumBalance,
+        minimumInitialDeposit:terms.minimumInitialDeposit,
         assetClass:members.length===1 ? members[0].asset_class : undefined,
         instruments:members.map(({id,symbol,asset_class})=>({id,symbol,assetClass:asset_class}))} : null;
     }));

@@ -12,7 +12,7 @@ export async function browserStaging(connectionString:string,origin:string|strin
   fx?:{currency:string;primaryProfit:string;secondaryProfit:string;financingCutoff?:Date;rolloverDelayMs?:number;browserRollover?:boolean;
     functionalPosting?:boolean;exposures?:boolean;maxAgeMs?:number},
   riskOptions?:{reserve?:boolean;portfolioLiquidation?:boolean;currencyExposure?:boolean;tickContract?:boolean;closedPrimary?:boolean;
-    tiered?:boolean;accountPortfolio?:boolean;accountLeverage?:number;maxProductLeverage?:number}){
+    tiered?:boolean;accountPortfolio?:boolean;accountLeverage?:number;maxProductLeverage?:number;tickSecondary?:boolean}){
   const load=createRequire(__filename);
   load("reflect-metadata");
   const stagingTerminal=source ?? (load("../dist/live/staging-http") as {stagingTerminal:typeof StagingTerminal}).stagingTerminal;
@@ -106,7 +106,9 @@ export async function browserStaging(connectionString:string,origin:string|strin
       const spec=await approve(id,"specification",{...band,method:"linear",contractSize:"100",minLots:"0.1",maxLots:"5",lotStep:"0.1",
         ...(riskOptions?.accountPortfolio ? {quoteCurrency:"USD",portfolioNotionalMultiplier:"1"} : {}),
         ...(riskOptions?.maxProductLeverage ? {quoteCurrency:currency,orderTypes:["market","limit","stop","stop_limit","protection"]} : {}),
-        ...(riskOptions?.tickContract ? {method:"tick_value_v1",contractSize:"10",priceMultiplier:"25",tickValue:"0.25",
+        ...(riskOptions?.tickContract || (riskOptions?.tickSecondary && assetClass==="metals") ?
+          {method:"tick_value_v1",contractSize:"10",priceMultiplier:"25",tickValue:"0.25",
+          ...(riskOptions?.tickSecondary ? {productMarginBasis:"quote_tick_notional_v1"} : {}),
           minimumStopDistance:"0.10",orderTypes:["market","limit","stop","protection"],
           marketWindows:riskOptions.closedPrimary ? [] : [{opens:band.sessionFrom,closes:band.sessionTo}]} : {}),
         commissionPerLot:"2",financing:financingCutoff && assetClass==="forex" ? {

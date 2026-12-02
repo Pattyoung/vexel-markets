@@ -7,7 +7,7 @@ import { reconcileLiveAccount } from "../src/live/reconcile";
 jest.setTimeout(90000);
 test("opens only governed owned staging accounts and serializes the account limit",async()=>{
   const f=await browserStaging(process.env.DATABASE_URL!,"http://localhost:3102",stagingTerminal,true,undefined,
-    {maxProductLeverage:10,reserve:true});
+    {maxProductLeverage:10,reserve:true,tickSecondary:true});
   try {
     const base="http://127.0.0.1:"+f.port+"/v1/live/";
     async function call(path:string,body?:object,token?:string){
@@ -32,7 +32,8 @@ test("opens only governed owned staging accounts and serializes the account limi
         marginModel:"notional_v1",maintenanceFraction:"0.5",jurisdiction:"ZZ",jurisdictionMaxLeverage:10,leverageChanges:"new_exposure_v1",
         instruments:[{id:f.instrument,maxLeverage:10,orderTypes:["market","limit"]},
           {id:f.secondary!.instrument,maxLeverage:10,orderTypes:["market","limit"]}],
-        assetClassLeverage:{forex:10,metals:10},minimumBalance:{USD:"500"},commission:{method:"per_lot",amount:"3",currency:"USD"}}},f.authorToken);
+        assetClassLeverage:{forex:10,metals:10},minimumBalance:{USD:"500"},minimumInitialDeposit:{USD:"600"},
+        commission:{method:"per_lot",amount:"3",currency:"USD"}}},f.authorToken);
     expect(proposal.body).toMatchObject({status:"recorded"});
     const policy=proposal.body.versionId,decision={versionId:policy,reason:"Fixture staff review"};
     expect((await call(policies+"review",decision,f.authorToken)).status).toBe(403);
@@ -72,7 +73,10 @@ test("opens only governed owned staging accounts and serializes the account limi
     expect((await call("operations/staging-accounts/"+funded+"/review",reviewTerms,f.complianceToken)).body.status).toBe("recorded");
     const quote=await f.quote("100","100.02");
     const orders="accounts/"+funded+"/orders", order={type:"market",instrument:f.instrument,quote,side:"buy",price:"100.02"};
-    expect((await call(orders,{...order,lots:"0.1"},customer.token)).body.reason).toBe("account_product_restricted");
+    expect((await call(orders,{...order,lots:"0.1"},customer.token)).body.reason).toBe("minimum_initial_deposit_unmet");
+    expect((await call("accounts",undefined,customer.token)).body.accounts).toEqual(expect.arrayContaining([
+      expect.objectContaining({account_id:funded,initialDeposit:{currency:"USD",required:"600",booked:"0",met:false,policyId:policy}}),
+    ]));
     const event=randomUUID();
     await f.owner.query("INSERT INTO vexel_live.test_opening_evidence VALUES($1,$2,800)",[event,funded]);
     await f.owner.query(`INSERT INTO vexel_live.journals(account_id,chart_id,entity,currency,event_id,kind,book,debit,credit,amount)
@@ -105,7 +109,7 @@ test("opens only governed owned staging accounts and serializes the account limi
     const metalTrade=(await call(orders,metal,customer.token)).body;
     expect(metalTrade).toMatchObject({status:"filled"});
     expect((await call(details,undefined,customer.token)).body.valuation)
-      .toMatchObject({usedMargin:"550.12",pendingMargin:"200.04"});
+      .toMatchObject({usedMargin:"512.61",pendingMargin:"200.04",reconciled:true});
     const close="accounts/"+funded+"/close";
     expect((await call(close,{...metal,side:"sell",price:"50",positionId:metalTrade.positionId},customer.token)).body)
       .toMatchObject({status:"filled"});
@@ -145,7 +149,7 @@ test("opens only governed owned staging accounts and serializes the account limi
 
 test("charges a product override in its original currency and reconciles the governed conversion",async()=>{
   const f=await browserStaging(process.env.DATABASE_URL!,"http://localhost:3102",stagingTerminal,true,
-    {currency:"USD",primaryProfit:"EUR",secondaryProfit:"EUR"},{accountLeverage:10});
+    {currency:"USD",primaryProfit:"EUR",secondaryProfit:"EUR",functionalPosting:true,exposures:true},{accountLeverage:10});
   try {
     async function call(path:string,body:object,token?:string) {
       const response=await fetch(`http://127.0.0.1:${f.port}/v1/live/${path}`,{method:"POST",
@@ -163,7 +167,7 @@ test("charges a product override in its original currency and reconciles the gov
       effectiveFrom:new Date(Date.now()-1000).toISOString(),effectiveTo:new Date(Date.now()+600000).toISOString(),
       reason:"FX fee fixture",terms:{accountType:"fx-fee",legalEntity:"staging-fixture",currencies:["USD"],
         leverages:[10],minimumLeverage:10,maximumLeverage:10,maximumAccounts:1,customerIds:[identity.id],
-        commission:{method:"fixed",amount:"3",currency:"EUR"}}},f.authorToken);
+        commission:{method:"fixed",amount:"3",currency:"EUR"},deferredCommission:"receivable_v1"}},f.authorToken);
     expect(proposal.status).toBe("recorded");
     for (const [action,token] of [["review",f.reviewerToken],["finance",f.financeToken],["activate",f.activatorToken]])
       expect((await call(workflow+action,{versionId:proposal.versionId,reason:"FX fee fixture"},token)).status).toBe("recorded");
@@ -180,10 +184,27 @@ test("charges a product override in its original currency and reconciles the gov
     const order={type:"market",instrument:f.instrument,quote,side:"buy",lots:"1",price:"100.02"};
     expect(await call(orders,order,accessToken)).toMatchObject({status:"rejected",reason:"fx_conversion_unavailable"});
     await f.fxPair("EUR","USD","1.10","1.11");
-    await f.fxPair("EUR","GBP","0.85","0.86");
-    expect(await call(orders,order,accessToken)).toMatchObject({status:"filled"});
+    const source=await f.fxPair("EUR","GBP","0.85","0.86");
+    const opened=await call(orders,order,accessToken);
+    expect(opened).toMatchObject({status:"filled"});
     const {rows:[fill]}=await f.owner.query("SELECT fx_evidence FROM vexel_live.fills");
     expect(fill.fx_evidence.commission).toMatchObject({sourceAmount:"-3",amount:"-3.33",legs:[expect.objectContaining({side:"ask"})]});
+    const {rows:[exposure]}=await f.owner.query("SELECT currency,trim_scale(original)::text AS original,trim_scale(carrying)::text AS carrying FROM vexel_live.fx_exposures");
+    expect(exposure).toEqual({currency:"EUR",original:"3",carrying:"2.58"});
+    await f.owner.query(`INSERT INTO vexel_live.fx_observations
+      (id,entitlement_id,provider,provider_symbol,observation_id,base,quote,bid,ask,source_at,provenance)
+      VALUES(gen_random_uuid(),$1,'staging-fixture','EUR/GBP',$2,'EUR','GBP',0.95,0.96,clock_timestamp(),'test_fixture')`,
+    [source.entitlement,randomUUID()]);
+    const fxRoute="operations/staging-fx-exposure/";
+    const input={exposureId:opened.executionId,original:"1",reason:"Isolated product fee settlement"};
+    const preview=await call(fxRoute+"preview",input,f.operationsToken);
+    expect(preview.realized).toBe("0.09");
+    const requestId=randomUUID();
+    await call(fxRoute+"request",{...input,requestId},f.operationsToken);
+    const approval={requestId,reason:input.reason,approvalFingerprint:preview.approvalFingerprint};
+    const settled=await call(fxRoute+"approve",approval,f.financeToken);
+    expect(await call(fxRoute+"approve",approval,f.financeToken)).toEqual(settled);
+    expect((await f.owner.query("SELECT count(*)::int AS count FROM vexel_live.fx_settlements")).rows[0].count).toBe(1);
     const client=await f.owner.connect();
     try {expect(await reconcileLiveAccount(client,accountId,[quote])).toMatchObject({actualBalance:"796.67",reconciled:true});}
     finally {client.release();}

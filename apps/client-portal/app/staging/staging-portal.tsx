@@ -4,10 +4,11 @@ import { Button,DataTable,Panel } from "@vexel/ui";
 import { useEffect,useRef,useState,type FormEvent } from "react";
 
 type Account={account_id:string;currency:string;eligible:boolean;balance:string;equity:string|null;free_margin:string|null;used_margin:string;
-  accountType:string|null;leverage:number|null;decision:string|null;productPolicyId:string|null};
+  accountType:string|null;leverage:number|null;decision:string|null;productPolicyId:string|null;
+  initialDeposit?:{required:string;booked:string;currency:string;met:boolean}};
 type Product={id:string;accountType:string;currencies:string[];leverages:number[];assetClass?:string;jurisdiction?:string;
   instruments?:{id:string;symbol:string;assetClass:string}[];
-  marginModel?:string;leverageChanges?:string;minimumBalance?:Record<string,string>;
+  marginModel?:string;leverageChanges?:string;minimumBalance?:Record<string,string>;minimumInitialDeposit?:Record<string,string>;
   commission?:{method:string;amount:string;currency:string}};
 type Valuation={actualBalance:string;equity:string|null;usedMargin:string|null;freeMargin:string|null;unrealizedPnl:string|null;marginLevel:string|null};
 type RecordRow=Record<string,string>;
@@ -153,6 +154,8 @@ export function StagingPortal({preferredAccount}:{preferredAccount?:string}) {
           </select></label>
           <p>Account ID <code>{active.account_id}</code></p>
           {active.accountType && <p>{active.accountType} · 1:{active.leverage} · Policy {active.productPolicyId}</p>}
+          {active.initialDeposit && <p>Initial deposit {active.initialDeposit.met ? "met" : "required before opening trades"} ·
+            Booked {active.initialDeposit.booked} of {active.initialDeposit.required} {active.initialDeposit.currency}</p>}
           {activeProduct?.instruments?.length ? <p>Product instruments {activeProduct.instruments.map(item=>item.symbol).join(", ")}</p> : null}
           {activeProduct?.leverageChanges && active.eligible && <form className="stack" onSubmit={event=>{
             event.preventDefault();
@@ -202,6 +205,8 @@ export function StagingPortal({preferredAccount}:{preferredAccount?:string}) {
           <p>{offer.assetClass ?? "Multi-asset"} · {offer.currencies.join(", ")} · {offer.leverages.map(value=>"1:"+value).join(", ")}</p>
           {offer.instruments?.length ? <p>{offer.instruments.map(item=>item.symbol).join(", ")}</p> : null}
           {offer.minimumBalance && <p>Minimum balance for new exposure {Object.entries(offer.minimumBalance)
+            .map(([currency,amount])=>amount+" "+currency).join(", ")}</p>}
+          {offer.minimumInitialDeposit && <p>Minimum initial deposit {Object.entries(offer.minimumInitialDeposit)
             .map(([currency,amount])=>amount+" "+currency).join(", ")}</p>}
           <p>{offer.commission ? `Commission ${offer.commission.amount} ${offer.commission.currency} · ${offer.commission.method.replaceAll("_"," ")}`
             : "Instrument commission applies"}</p>

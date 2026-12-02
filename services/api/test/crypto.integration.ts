@@ -233,6 +233,13 @@ function mintFixture() {
   expect(signatures).toBe(0);
   expect((await call(decision,ops,{decision:"approved",reviewId:randomUUID()})).status).toBe(409);
   expect((await call(decision,ops,{decision:"approved",reviewId:review.body.reviewId})).body.status).toBe("approved");
+  await expect(service.process(request.body.id,{async sign(_,unsigned) {
+    const tx=Transaction.from(unsigned);
+    tx.to=Wallet.createRandom().address;
+    tx.signature=payout.signingKey.sign(tx.unsignedHash);
+    return tx.serialized;
+  }})).rejects.toThrow("Signed transaction differs from approved intent");
+  expect((await db.pool.query("SELECT 1 FROM vexel.crypto_withdrawal_signed WHERE withdrawal_id=$1",[request.body.id])).rowCount).toBe(0);
   await expect(service.process(request.body.id,{sign:async()=>{throw new Error("Fixture signer refused");}})).rejects.toThrow("Fixture signer refused");
   await app.close();
   app=await createApp();

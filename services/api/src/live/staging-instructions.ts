@@ -5,7 +5,7 @@ import type { Pool,PoolClient } from "pg";
 import { triggerDecision,type InstructionKind,type TriggerTerms } from "../execution/triggers";
 import { atoms } from "../market/pricing";
 import { reconcileLiveAccount } from "./reconcile";
-import { portfolioSnapshot,type PortfolioSnapshot } from "./account-portfolio";
+import { portfolioSnapshot,productConcentration,type PortfolioSnapshot } from "./account-portfolio";
 import type { LiveExecution } from "./execution";
 
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -103,6 +103,7 @@ export class StagingInstructions {
       if (existing && fields.some(field=>existing[field]!==authority[field])) return reject("instruction_policy_changed");
       const terms:TriggerTerms={};
       let portfolioDecision:PortfolioSnapshot|undefined;
+      let productExposure:PortfolioSnapshot|null=null;
       const expiry=text(body.expiresAt);
       if (expiry) {
         if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(expiry) || !Number.isFinite(Date.parse(expiry)) ||
@@ -190,8 +191,10 @@ export class StagingInstructions {
           if (capacity.mode!=="fixed") {terms.reservedMargin=capacity.amount;terms.marginCutoff=capacity.cutoff;}
           if (capacity.mode==="product_notional_v1") terms.productMargin=true;
         }
-        const projected=await portfolioSnapshot(client,account,marks.map(q=>q.quoteId),{
-          instruction:existing?.id ?? null,instrument,specification:authority.specification_id,lots,side});
+        const proposal={instruction:existing?.id ?? null,instrument,specification:authority.specification_id,lots,side,
+          trigger:terms.trigger,limit:terms.limit};
+        const markIds=marks.map(q=>q.quoteId);
+        const projected=await portfolioSnapshot(client,account,markIds,proposal);
         if (projected.status!=="unconfigured") {
           if (["unavailable","policy_unavailable"].includes(projected.status)) return reject("account_portfolio_unavailable");
           if (projected.status!=="current") return reject("account_portfolio_limit");
@@ -202,6 +205,9 @@ export class StagingInstructions {
           if (!funding.sufficient) return reject("insufficient_account_portfolio_margin");
           portfolioDecision=projected;
         }
+        productExposure=await productConcentration(client,account,markIds,proposal);
+        if (productExposure && productExposure.status!=="current")
+          return save({...reject(productExposure.status),productExposure});
       }
       const instruction=existing?.id ?? randomUUID();
       const revision=(existing?.revision ?? 0)+1;
@@ -215,7 +221,7 @@ export class StagingInstructions {
           terms,...fields.map(field=>authority[field]),mark.sequence,expiry || null]);
       }
       await this.record(client,{id:instruction,account_id:account},actor,existing ? "amended" : "placed",
-        {revision,terms,side,kind,policies:Object.fromEntries(fields.map(field=>[field,authority[field]])),portfolioDecision},mark.quoteId);
+        {revision,terms,side,kind,policies:Object.fromEntries(fields.map(field=>[field,authority[field]])),portfolioDecision,productExposure},mark.quoteId);
       return save({status:"working",id:instruction,revision});
     });
   }

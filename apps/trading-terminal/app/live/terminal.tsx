@@ -27,6 +27,7 @@ type Conversion={sourceAmount:string;sourceCurrency:string;amount:string;currenc
   legs:{base:string;quote:string;side:"bid"|"ask";rate:string;inverse:boolean}[]};
 type Valuation={actualBalance:string;equity:string|null;usedMargin:string|null;freeMargin:string|null;unrealizedPnl:string|null;marginLevel:string|null;
   accountPortfolio?:{status:string;gross?:string;net?:string;currency?:string};
+  productExposure?:{status:string;gross?:string;net?:string;currency?:string};
   pendingMargin?:string;availableMargin?:string|null;
   maintenanceMargin?:string|null;
   currencyExposure?:{currency:string;net:string;gross:string;long:string;short:string}[]|null;
@@ -291,6 +292,9 @@ export function LiveTerminal({sharedStaging=false,initialAccount=""}:{sharedStag
             {" · "}Gross {valuation.accountPortfolio.gross ?? "Unavailable"}
             {" · "}Net {valuation.accountPortfolio.net ?? "Unavailable"} {valuation.accountPortfolio.currency}
           </p>}
+          {valuation?.productExposure && <p>Product exposure · Gross {valuation.productExposure.gross ?? "Unavailable"} ·
+            Net {valuation.productExposure.net ?? "Unavailable"} {valuation.productExposure.currency} ·
+            {" "}{valuation.productExposure.status.replaceAll("_"," ")}</p>}
           {valuation?.lastLiquidation && <p>Last test liquidation {valuation.lastLiquidation.outcome.status} · {valuation.lastLiquidation.outcome.lots} lots</p>}
           {valuation?.lastValid && <p>Last recorded equity {valuation.lastValid.equity} · Historical at {new Date(valuation.lastValid.recordedAt).toLocaleTimeString()}</p>}
         </> : <p>No live accounts are available.</p>}

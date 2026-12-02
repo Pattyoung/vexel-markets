@@ -168,6 +168,7 @@ export class CryptoWithdrawals {
   async process(id:string,signer:SigningBoundary,ctx?:ApiContext) {
     const prepared=await this.prepare(id,ctx,true);
     const raw=await this.db.transaction(async client=>{
+      await requireWithdrawalIdentity(client,prepared.customerId);
       await requirePayouts(client,prepared.chain.id);
       await client.query("SELECT 1 FROM vexel.crypto_signing_intents WHERE withdrawal_id=$1 FOR UPDATE",[id]);
       const {rows:[existing]}=await client.query<{raw_transaction:string}>(
@@ -186,6 +187,7 @@ export class CryptoWithdrawals {
     });
     const hash=await this.db.transaction(async client=>{
       if (ctx) await lockActor(client,ctx.actor);
+      await requireWithdrawalIdentity(client,prepared.customerId);
       await requirePayouts(client,prepared.chain.id);
       const published=await prepared.chain.adapter.broadcast(raw).catch(()=>undefined);
       if (!published) throw new ServiceUnavailableException("Broadcast outcome unknown. Retry the same signed transaction.");

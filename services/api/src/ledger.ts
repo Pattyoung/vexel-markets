@@ -6,6 +6,7 @@ import type { ApiContext } from "./context";
 import { audit, Database, lockActor } from "./database";
 import { postEntityCash } from "./entity-accounting";
 import { currencyVersion, financeVersion } from "./fx";
+import { requireWithdrawalIdentity } from "./manual-identity";
 
 type Kind = "deposit" | "withdrawal" | "transfer";
 type Command = { kind: Kind; sourceId?: string; destinationId?: string; paymentId?: string; currency: string; amount: string };
@@ -59,6 +60,7 @@ export class LedgerService {
       if (source) {
         const positions = await client.query("SELECT 1 FROM vexel.execution_positions WHERE account_id=$1 AND remaining_lots<>0 LIMIT 1", [source]);
         if (positions.rowCount) throw new ConflictException("Cash out is unavailable with open positions");
+        if (command.kind==="withdrawal" && !command.paymentId) await requireWithdrawalIdentity(client,actor.id);
         const { rows: [funds] } = await client.query<{ sufficient: boolean }>(
           `SELECT b.balance-coalesce(r.reserved,0)+coalesce((
             SELECT w.reserved_amount FROM vexel.crypto_withdrawal_settlements s

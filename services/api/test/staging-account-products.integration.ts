@@ -34,6 +34,8 @@ test("opens only governed owned staging accounts and serializes the account limi
           {id:f.secondary!.instrument,maxLeverage:10,orderTypes:["market","limit"]}],
         assetClassLeverage:{forex:10,metals:10},minimumBalance:{USD:"500"},minimumInitialDeposit:{USD:"600"},
         maintenanceBalance:{effect:"restrict_opening",account:{USD:"500"},assetClasses:{metals:{USD:"798"}}},
+        concentration:{maxGross:"10000",maxNet:"10000",instruments:{[f.instrument]:"10000"},
+          assetClasses:{forex:"10000"},groups:{training:{maxGross:"7200",instruments:[f.instrument,f.secondary!.instrument]}}},
         commission:{method:"per_lot",amount:"3",currency:"USD"}}},f.authorToken);
     expect(proposal.body).toMatchObject({status:"recorded"});
     const policy=proposal.body.versionId,decision={versionId:policy,reason:"Fixture staff review"};
@@ -107,10 +109,21 @@ test("opens only governed owned staging accounts and serializes the account limi
     const metal={...order,instrument:f.secondary!.instrument,quote:metalQuote,price:"50.02",lots:"0.1"};
     expect((await call(instructions,{action:"place",kind:"stop",instrument:metal.instrument,
       side:"buy",lots:"0.1",trigger:"51"},customer.token)).body.reason).toBe("account_product_restricted");
-    const metalTrade=(await call(orders,metal,customer.token)).body;
+    const competing=await Promise.all([call(orders,metal,customer.token),call(orders,metal,customer.token)]);
+    expect(competing.map(result=>result.body.reason ?? result.body.status).sort()).toEqual(["filled","product_correlated_group_limit"]);
+    const metalTrade=competing.find(result=>result.body.status==="filled")!.body;
     expect(metalTrade).toMatchObject({status:"filled"});
     expect((await call(details,undefined,customer.token)).body.valuation)
       .toMatchObject({usedMargin:"512.61",pendingMargin:"200.04",reconciled:true});
+    const evidence=await f.owner.connect();
+    try {
+      await evidence.query("BEGIN");
+      await evidence.query("ALTER TABLE vexel_live.orders DISABLE TRIGGER immutable_history");
+      await evidence.query(`UPDATE vexel_live.orders SET request=jsonb_set(request,'{productExposure,gross}','"1"')
+        WHERE id=$1`,[metalTrade.orderId]);
+      expect(await reconcileLiveAccount(evidence,funded,[quote,metalQuote])).toMatchObject({reconciled:false,
+        exceptions:expect.arrayContaining([expect.objectContaining({kind:"product_exposure_evidence_mismatch",source_id:metalTrade.orderId})])});
+    } finally {await evidence.query("ROLLBACK");evidence.release();}
     const close="accounts/"+funded+"/close";
     expect((await call(close,{...metal,side:"sell",price:"50",positionId:metalTrade.positionId},customer.token)).body)
       .toMatchObject({status:"filled"});

@@ -110,14 +110,9 @@ async function verifyDemoBrowser({ databaseUrl, invitation, password, artifactDi
     if (!response.ok()) throw new Error("Demo account creation returned an error");
     const { id: account } = await response.json();
     await post("100", "deposits");
-    await post("25", "withdrawals");
-    await expect(page.getByText(/Virtual balance · 75(?:\.0+)? USD/)).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText(/Virtual balance · 100(?:\.0+)? USD/)).toBeVisible({ timeout: 30000 });
     await expect(page.getByRole("row").filter({ hasText: /deposit.*100/ })).toBeVisible();
-    await expect(page.getByRole("row").filter({ hasText: /withdrawal.*25/ })).toBeVisible();
-    const { rows: [row] } = await pool.query("SELECT balance::text FROM vexel.effective_account_balances WHERE account_id=$1", [account]);
-    if (!/^75(?:\.0+)?$/.test(row?.balance)) throw new Error("Committed demo balance does not match the browser");
-    await mkdir(artifactDirectory, { recursive: true });
-    await page.screenshot({ path: artifactDirectory + "/demo-virtual-cash.png" });
+    await post("25", "withdrawals", 409);
     await page.goto("http://localhost:3101/verification");
     await page.getByLabel("Fictional verification PDF").setInputFiles({
       name:"fictional.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.4\nfictional acceptance document"),
@@ -145,6 +140,12 @@ async function verifyDemoBrowser({ databaseUrl, invitation, password, artifactDi
       EXISTS(SELECT 1 FROM vexel.audit_events a WHERE a.action='identity.reviewed' AND a.target_id=s.id) AS audited
       FROM vexel.identity_reviews r JOIN vexel.identity_submissions s ON s.id=r.submission_id WHERE s.id=$1`,[submission]);
     if (review?.decision!=="approved" || !review.independent || !review.audited) throw new Error("Expected a persisted independent and audited identity review");
+    await post("25", "withdrawals");
+    await expect(page.getByRole("row").filter({ hasText: /withdrawal.*25/ })).toBeVisible();
+    const { rows: [row] } = await pool.query("SELECT balance::text FROM vexel.effective_account_balances WHERE account_id=$1", [account]);
+    if (!/^75(?:\.0+)?$/.test(row?.balance)) throw new Error("Committed demo balance does not match the browser");
+    await mkdir(artifactDirectory, { recursive: true });
+    await page.screenshot({ path: artifactDirectory + "/demo-virtual-cash.png" });
     await page.goto("http://localhost:3101/account-overview");
     await expect(page.getByText(/Virtual balance · 75(?:\.0+)? USD/)).toBeVisible({timeout:30000});
     await expect(page.getByRole("heading",{name:"Pending orders"})).toBeVisible();
@@ -155,14 +156,15 @@ async function verifyDemoBrowser({ databaseUrl, invitation, password, artifactDi
     await accountSelector.selectOption(account);
     await expect(page.getByText(/Virtual balance · 75(?:\.0+)? USD/)).toBeVisible({timeout:30000});
 
-    async function post(amount, route) {
+    async function post(amount, route, expected=201) {
       await page.goto("http://localhost:3101/" + route);
       await page.getByLabel("Amount in virtual USD").fill(amount);
       const response = page.waitForResponse(value => value.url().endsWith("/accounts/" + account + "/" + route)
         && value.request().method() === "POST");
       await page.getByRole("button", { name: "Post virtual transaction" }).click();
-      if (!(await response).ok()) throw new Error("Demo payment returned an error");
-      await expect(page.getByText(/Virtual transaction posted/)).toBeVisible({ timeout: 30000 });
+      const result=await response;
+      if (result.status()!==expected) throw new Error("Unexpected demo payment status "+result.status());
+      if (expected===201) await expect(page.getByText(/Virtual transaction posted/)).toBeVisible({ timeout: 30000 });
     }
   } finally {
     await browser?.close();

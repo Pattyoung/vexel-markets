@@ -11,9 +11,10 @@ export function validAccountProduct(terms:Record<string,unknown>) {
   const {accountType,legalEntity,currencies,leverages,minimumLeverage,maximumLeverage,maximumAccounts,customerIds}=terms;
   const known=["accountType","legalEntity","currencies","leverages","minimumLeverage","maximumLeverage","maximumAccounts","customerIds",
     "marginModel","maintenanceFraction","commission","jurisdiction","jurisdictionMaxLeverage","assetClass","instruments","assetClassLeverage",
-    "leverageChanges","minimumBalance","minimumInitialDeposit","deferredCommission","maintenanceBalance"];
+    "leverageChanges","minimumBalance","minimumInitialDeposit","deferredCommission","maintenanceBalance","concentration"];
   return Object.keys(terms).every(key=>known.includes(key))
     && validProductScope(terms)
+    && validConcentration(terms.concentration)
     && (terms.deferredCommission===undefined || (terms.deferredCommission==="receivable_v1" && validCommission(terms.commission)))
     && (terms.leverageChanges===undefined || (terms.leverageChanges==="new_exposure_v1" && terms.marginModel==="notional_v1"))
     && typeof accountType==="string" && /^[a-z][a-z0-9_-]{1,49}$/.test(accountType)
@@ -39,6 +40,22 @@ export function validAccountProduct(terms:Record<string,unknown>) {
     && (terms.marginModel===undefined ? terms.maintenanceFraction===undefined :
       terms.marginModel==="notional_v1" && typeof terms.maintenanceFraction==="string"
         && /^(0\.[0-9]{1,8}|1)$/.test(terms.maintenanceFraction) && Number(terms.maintenanceFraction)>0);
+}
+
+function validConcentration(value:unknown) {
+  if (value===undefined) return true;
+  const object=(input:unknown):input is Record<string,unknown>=>!!input && typeof input==="object" && !Array.isArray(input);
+  const amount=(input:unknown)=>typeof input==="string" && /^[0-9]{1,16}(\.\d{1,10})?$/.test(input);
+  const scoped=(input:unknown,keyValid:(key:string)=>boolean)=>input===undefined ||
+    (object(input) && Object.entries(input).every(([key,limit])=>keyValid(key) && amount(limit)));
+  return object(value) && Object.keys(value).every(key=>["maxGross","maxNet","instruments","assetClasses","groups"].includes(key))
+    && amount(value.maxGross) && amount(value.maxNet)
+    && scoped(value.instruments,key=>uuid.test(key) && key===key.toLowerCase()) && scoped(value.assetClasses,key=>assetClasses.includes(key))
+    && (value.groups===undefined || (object(value.groups) && Object.entries(value.groups).every(([key,group])=>
+      /^[a-z][a-z0-9_-]{0,39}$/.test(key) && object(group) && Object.keys(group).length===2 && amount(group.maxGross)
+      && Array.isArray(group.instruments) && group.instruments.length>=2 && group.instruments.length<=32
+      && new Set(group.instruments).size===group.instruments.length
+      && group.instruments.every(id=>typeof id==="string" && uuid.test(id) && id===id.toLowerCase()))));
 }
 
 function validMaintenanceBalance(value:unknown,currencies:string[]) {

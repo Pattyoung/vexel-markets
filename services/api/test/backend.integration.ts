@@ -122,6 +122,16 @@ test("posts the virtual lifecycle once, protects account scope and survives conc
   const moved = await transfer(secondary);
   expect(moved.status).toBe(201);
   expect((await request(`/accounts/${secondary}`, { token: owner.token })).body.balance).toBe("25.15");
+  expect(await cash(owner.token, primary, "withdrawals", "1")).toMatchObject({status:409,
+    body:{message:"Staff-reviewed identity verification is required for withdrawals"}});
+  process.env.VEXEL_LOCAL_DOCUMENT_SCANNER="fixture";
+  process.env.VEXEL_LOCAL_DOCUMENT_RETENTION_DAYS="7";
+  const document=await request("/identity/verification",{method:"POST",token:owner.token,body:{
+    contentType:"application/pdf",document:Buffer.from("%PDF-1.4\nfictional verification").toString("base64"),
+  }});
+  expect(document.status).toBe(201);
+  expect((await request("/admin/identity/"+document.body.id+"/review",{method:"POST",token:await staff("operations"),
+    body:{decision:"approved",feedback:"Synthetic customer verified"}})).status).toBe(201);
   const results = await Promise.all([cash(owner.token, primary, "withdrawals", "50.35"), cash(owner.token, primary, "withdrawals", "50.35")]);
   expect(results.map(entry => entry.status).sort()).toEqual([201, 409]);
   expect((await request(`/accounts/${primary}`, { token: owner.token })).body.balance).toBe("25.00");

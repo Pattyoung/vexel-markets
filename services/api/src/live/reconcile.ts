@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { sumFxResiduals } from "./fx-residuals";
-import { portfolioSnapshot } from "./account-portfolio";
+import { portfolioSnapshot,productConcentration } from "./account-portfolio";
 
 /** Source-driven reconstruction. Run within a repeatable-read transaction for a stable cutoff. */
 export async function reconcileLiveAccount(client:PoolClient,account:string,executableMarks?:readonly string[],includeResiduals=false) {
@@ -216,6 +216,17 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     UNION ALL SELECT 'portfolio_risk_evidence_mismatch',o.id FROM vexel_live.orders o
       WHERE o.account_id=$1 AND o.request->'portfolioDecision'->>'gross' IS NOT NULL
         AND NOT vexel_live.verify_portfolio_evidence(o.account_id,o.request->'portfolioDecision')
+    UNION ALL SELECT 'product_exposure_evidence_mismatch',o.id FROM vexel_live.orders o
+      WHERE o.account_id=$1 AND o.request ? 'productExposure'
+        AND NOT vexel_live.verify_product_concentration(o.account_id,o.request->'productExposure')
+    UNION ALL SELECT 'product_exposure_evidence_missing',o.id FROM vexel_live.orders o
+      JOIN vexel_live.fills f ON f.order_id=o.id
+      WHERE o.account_id=$1 AND NOT o.request ? 'positionId' AND NOT o.request ? 'productExposure'
+        AND EXISTS(SELECT 1 FROM vexel_live.product_concentration_policy(o.account_id,f.executed_at))
+    UNION ALL SELECT 'product_exposure_evidence_mismatch',h.id FROM vexel_live.staging_instruction_history h
+      JOIN vexel_live.staging_instructions i ON i.id=h.instruction_id
+      WHERE i.account_id=$1 AND jsonb_typeof(h.evidence->'productExposure')='object'
+        AND NOT vexel_live.verify_product_concentration(i.account_id,h.evidence->'productExposure')
     UNION ALL SELECT 'margin_evidence_mismatch',id FROM expected WHERE
       (expected_margin_evidence->>'mode' IN ('tiered_lots_v1','product_notional_v1') AND
         (margin_evidence IS DISTINCT FROM expected_margin_evidence OR margin_at IS DISTINCT FROM opening_margin_at
@@ -280,6 +291,7 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     ) r),'[]') AS residuals`,[account,executableMarks ?? null,includeResiduals]);
   const {residuals,...row}=rows[0];
   const {evidence:_portfolioEvidence,...accountPortfolio}=await portfolioSnapshot(client,account,executableMarks ?? null);
+  const productExposure=executableMarks ? await productConcentration(client,account,executableMarks) : null;
   const configured=accountPortfolio.status!=="unconfigured";
   const equity=(await client.query(`SELECT trim_scale($1::numeric+$2::numeric)::text AS equity,
     CASE WHEN NOT $8 OR $5::numeric IS NOT NULL THEN
@@ -294,7 +306,7 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     accountPortfolio.totalMargin?.initial ?? null,accountPortfolio.openMargin?.maintenance ?? null,configured,row.maintenanceMargin])).rows[0];
   const fxResiduals=includeResiduals ? {events:residuals.slice(0,250),totals:residuals.length<=250 ? sumFxResiduals(residuals) : null,
     truncated:residuals.length>250} : undefined;
-  return {...row,...equity,accountPortfolio,reconciled:row.expectedBalance===row.actualBalance && !row.exceptions.length,
+  return {...row,...equity,accountPortfolio,productExposure,reconciled:row.expectedBalance===row.actualBalance && !row.exceptions.length,
     ...(fxResiduals ? {fxResiduals} : {})};
 }
 

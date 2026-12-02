@@ -28,7 +28,7 @@ export async function requireWithdrawalIdentity(client: PoolClient, actor: strin
   await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,74131406))",[actor]);
   const { rows: [latest] } = await client.query(statusQuery +
     " WHERE s.customer_actor=$1 ORDER BY s.submitted_at DESC,s.id DESC LIMIT 1",[actor]);
-  if (latest?.status !== "approved") throw new ConflictException("Staff-reviewed identity verification is required for native withdrawals");
+  if (latest?.status !== "approved") throw new ConflictException("Staff-reviewed identity verification is required for withdrawals");
 }
 
 @Controller()

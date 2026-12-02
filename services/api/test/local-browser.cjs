@@ -43,7 +43,7 @@ async function verifyStagingBrowser({channel,password,account,closeAmount,publis
     await expect(page.getByLabel("Staging trading account")).toHaveValue(account,{timeout:30000});
     await page.getByRole("button",{name:"Sign out of staging"}).click();
     await expect(page.getByLabel("Email",{exact:true})).toBeVisible();
-    await page.getByLabel("Action",{exact:true}).selectOption("recover-mfa");
+    await page.getByRole("combobox",{name:"Staging authentication action"}).selectOption("recover-mfa");
     await page.getByLabel("Email",{exact:true}).fill("taylor@example.test");
     await page.getByLabel("Password",{exact:true}).fill(password);
     await page.getByLabel("One-time recovery code").fill(enrollment.recoveryCodes[0]);

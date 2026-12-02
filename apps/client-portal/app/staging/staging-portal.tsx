@@ -118,7 +118,7 @@ export function StagingPortal({preferredAccount}:{preferredAccount?:string}) {
     {failure && <p role="alert">{failure}</p>}
     <Button variant="outline" onClick={()=>refresh(value=>value+1)}>Refresh staging accounts</Button>
     {signedOut ? <Panel title="Staging identity"><form className="stack" onSubmit={authenticate}>
-      <label className="field">Action<select name="action"><option value="login">Sign in</option><option value="register">Register</option>
+      <label className="field">Action<select name="action" aria-label="Staging authentication action"><option value="login">Sign in</option><option value="register">Register</option>
         <option value="verify">Verify email</option><option value="reset">Request password reset</option>
         <option value="reset-confirm">Set new password</option><option value="recover-mfa">Recover lost authenticator</option></select></label>
       <label className="field">Email<input name="email" type="email" autoComplete="username" /></label>

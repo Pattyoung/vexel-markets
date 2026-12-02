@@ -68,6 +68,13 @@ test("serves isolated verified customer sessions and rights-gated reference pric
     expect((await call("accounts",undefined,session.accessToken)).body.accounts)
       .toMatchObject([{account_id:account,eligible:false,balance:"0",trading:"blocked"}]);
     expect((await call("accounts/"+foreign+"/positions",undefined,session.accessToken)).status).toBe(404);
+    const ownSession=(await call("security/sessions",undefined,session.accessToken)).body.sessions;
+    expect(ownSession).toEqual([expect.objectContaining({current:true,accessExpires:expect.any(String)})]);
+    const foreignSession=randomUUID();
+    await pool.query(`INSERT INTO vexel_live.sessions VALUES($1,$2,$3,$4,now()+interval '5 minutes',now()+interval '1 hour',false)`,
+      [foreignSession,other,randomBytes(32).toString("hex"),randomBytes(32).toString("hex")]);
+    expect((await call("security/sessions/"+foreignSession+"/revoke",{},session.accessToken)).status).toBe(404);
+    expect((await pool.query("SELECT revoked FROM vexel_live.sessions WHERE id=$1",[foreignSession])).rows[0].revoked).toBe(false);
     expect((await call("accounts/"+account+"/orders",{},session.accessToken)).body.status).toBe("live_release_blocked");
     expect((await call("operations/market",undefined,session.accessToken)).status).toBe(403);
     const socket=new WebSocket("ws://127.0.0.1:"+port+"/v1/live/stream",{origin});
@@ -76,8 +83,11 @@ test("serves isolated verified customer sessions and rights-gated reference pric
     socket.send(JSON.stringify({accessToken:session.accessToken}));
     expect(JSON.parse(String((await received)[0]))).toMatchObject({environment:"live",accounts:[{account_id:account}]});
     const closed=once(socket,"close");
-    expect((await call("auth/logout",{},session.accessToken)).status).toBe(200);
+    const revocations=await Promise.all([1,2].map(()=>call("security/sessions/"+ownSession[0].id+"/revoke",{},session.accessToken)));
+    expect(revocations.filter(result=>result.status===200)).toHaveLength(1);
+    expect(revocations.every(result=>[200,401,404].includes(result.status))).toBe(true);
     expect((await closed)[0]).toBe(1008);
+    expect((await call("profile",undefined,session.accessToken)).status).toBe(401);
 
     const [author,reviewer,activator,instrument,version,permission]=Array.from({length:6},randomUUID);
     await pool.query(`INSERT INTO vexel_live.identities(id,issuer,subject,role) VALUES

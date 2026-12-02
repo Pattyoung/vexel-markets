@@ -199,6 +199,19 @@ test("limits listing and administrative mutations to their assigned staff roles"
   const customerInfo = await db.pool.query<{ id: string }>("SELECT id FROM vexel.customers ORDER BY created_at DESC LIMIT 1");
   const c = customerInfo.rows[0];
   expect((await request("/admin/customers", { token: operator })).status).toBe(200);
+  const label="paging-"+randomUUID();
+  await db.pool.query(`WITH created AS (
+    INSERT INTO vexel.users(id,email,display_name,password_hash,role)
+    SELECT gen_random_uuid(),gen_random_uuid()::text||'@fixture.test',$1,'unused-pagination-fixture','customer'
+    FROM generate_series(1,51) RETURNING id
+  ) INSERT INTO vexel.customers(id,user_id) SELECT gen_random_uuid(),id FROM created`,[label]);
+  const search="/admin/customers?search="+label;
+  const first=await request(search,{token:operator});
+  expect(first.body.customers).toHaveLength(50);
+  const second=await request(search+"&before="+first.body.nextCursor,{token:operator});
+  expect(second.body.customers).toHaveLength(1);
+  expect(first.body.customers.some((row:{id:string})=>row.id===second.body.customers[0].id)).toBe(false);
+  expect((await request(search,{token:catalog})).status).toBe(403);
   expect((await request(`/admin/customers/${c.id}/status`, { method: "PATCH", token: operator, body: { status: "restricted", reason: "Integration test" } })).status).toBe(200);
   const symbol = `XAU/USD-${randomUUID().slice(0, 5).toUpperCase()}`;
   const instrument = { symbol, name: "Demo Gold", assetClass: "metals", baseCurrency: "XAU", quoteCurrency: "USD" };

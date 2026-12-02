@@ -4,7 +4,7 @@ import { StagingPortal } from "./staging-portal";
 
 export default async function Page({searchParams}:{searchParams:Promise<{account?:string}>}) {
   const {account}=await searchParams;
-  return <Frame label="Staging customer portal" current="/staging" groups={[]}>
+  return <Frame label="Staging customer portal" badge="STAGING · Test data">
     <a href="/">Return to demo portal</a>
     <h1>Staging accounts</h1>
     <p className="lead">Isolated staging · test funds and test execution</p>

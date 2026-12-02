@@ -9,7 +9,7 @@ import type { stagingTerminal as StagingTerminal } from "../src/live/staging-htt
 
 export {WebSocket};
 export async function browserStaging(connectionString:string,origin:string|string[],source?:typeof StagingTerminal, portfolio=false,
-  fx?:{currency:string;primaryProfit:string;secondaryProfit:string;financingCutoff?:Date;browserRollover?:boolean;
+  fx?:{currency:string;primaryProfit:string;secondaryProfit:string;financingCutoff?:Date;rolloverDelayMs?:number;browserRollover?:boolean;
     functionalPosting?:boolean;exposures?:boolean;maxAgeMs?:number},
   riskOptions?:{reserve?:boolean;portfolioLiquidation?:boolean;currencyExposure?:boolean;tickContract?:boolean;closedPrimary?:boolean;
     tiered?:boolean;accountPortfolio?:boolean}){
@@ -79,8 +79,9 @@ export async function browserStaging(connectionString:string,origin:string|strin
         [actor,actor,["compliance_reviewer","policy_author","policy_reviewer","policy_activator"][index]]);
     }
     const currency=fx?.currency ?? "USD";
-    // Browser rollover fixtures start their clock after PostgreSQL provisioning and migration.
-    const financingCutoff=fx?.browserRollover ? new Date(Date.now()+40000) : fx?.financingCutoff;
+    // Timed rollover fixtures start their clock after PostgreSQL provisioning and migration.
+    const delay=fx?.rolloverDelayMs ?? (fx?.browserRollover ? 40000 : undefined);
+    const financingCutoff=delay===undefined ? fx?.financingCutoff : new Date(Date.now()+delay);
     const futureFinancingCutoff=fx?.browserRollover && financingCutoff
       ? new Date(financingCutoff.getTime()+86400000) : undefined;
     async function approve(id:string,kind:string,terms:object){

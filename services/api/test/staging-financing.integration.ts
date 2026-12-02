@@ -8,9 +8,9 @@ import { reconcileLiveAccount } from "../src/live/reconcile";
 jest.setTimeout(90000);
 
 test("posts one FX-aware financing accrual per eligible position and reconstructs both books",async()=>{
-  const financingCutoff=new Date(Date.now()+20000);
   const fixture=await browserStaging(process.env.DATABASE_URL!,"http://localhost:3102",stagingTerminal,true,
-    {currency:"USD",primaryProfit:"EUR",secondaryProfit:"EUR",financingCutoff});
+    {currency:"USD",primaryProfit:"EUR",secondaryProfit:"EUR",rolloverDelayMs:40000,maxAgeMs:120000});
+  const financingCutoff=fixture.financingCutoff!;
   try {
     const email="staging-financing@example.test",password="stage-only-passphrase";
     let access="";

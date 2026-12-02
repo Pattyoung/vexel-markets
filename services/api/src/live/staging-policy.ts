@@ -87,7 +87,8 @@ export class StagingPolicy {
         switch(action) {
           case "suspend": case "resume": {
             const locked=await client.query(`SELECT i.id FROM vexel_live.trading_versions p JOIN vexel_live.instruments i
-              ON i.id=p.instrument_id WHERE p.id=$1 AND p.kind='account_product' FOR UPDATE OF i`,[version]);
+              ON i.id=p.instrument_id OR (p.terms->'instruments') @> jsonb_build_array(jsonb_build_object('id',i.id))
+              WHERE p.id=$1 AND p.kind='account_product' ORDER BY i.id FOR UPDATE OF i`,[version]);
             const state=await client.query(`SELECT coalesce(h.action,'resume') AS action FROM vexel_live.effective_trading_versions p
               LEFT JOIN vexel_live.staging_product_heads h ON h.product_id=p.id WHERE p.id=$1`,[version]);
             if (!locked.rowCount || !state.rowCount || state.rows[0].action===action) {

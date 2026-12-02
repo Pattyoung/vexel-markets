@@ -6,7 +6,9 @@ import { useEffect,useRef,useState,type FormEvent } from "react";
 type Account={account_id:string;currency:string;eligible:boolean;balance:string;equity:string|null;free_margin:string|null;used_margin:string;
   accountType:string|null;leverage:number|null;decision:string|null;productPolicyId:string|null};
 type Product={id:string;accountType:string;currencies:string[];leverages:number[];assetClass?:string;jurisdiction?:string;
-  marginModel?:string;commission?:{method:string;amount:string;currency:string}};
+  instruments?:{id:string;symbol:string;assetClass:string}[];
+  marginModel?:string;leverageChanges?:string;minimumBalance?:Record<string,string>;
+  commission?:{method:string;amount:string;currency:string}};
 type Valuation={actualBalance:string;equity:string|null;usedMargin:string|null;freeMargin:string|null;unrealizedPnl:string|null;marginLevel:string|null};
 type RecordRow=Record<string,string>;
 type Device={id:string;current:boolean;accessExpires:string;refreshExpires:string};
@@ -31,6 +33,8 @@ function Rows({title,values,fields}:{title:string;values:RecordRow[];fields:Reco
 export function StagingPortal({preferredAccount}:{preferredAccount?:string}) {
   const [accounts,setAccounts]=useState<Account[]>();
   const [products,setProducts]=useState<Product[]>([]);
+  const [leverageHistory,setLeverageHistory]=useState<{account:string;rows:RecordRow[]}>();
+  const leverageRequest=useRef<{account:string;leverage:string;key:string}|undefined>(undefined);
   const [selectedProduct,setSelectedProduct]=useState("");
   const accountRequest=useRef<{payload:string;key:string}|undefined>(undefined);
   const [selected,setSelected]=useState(preferredAccount ?? "");
@@ -49,6 +53,7 @@ export function StagingPortal({preferredAccount}:{preferredAccount?:string}) {
     ?? accounts?.find(row=>row.eligible) ?? accounts?.[0];
   const id=active?.account_id;
   const product=products.find(row=>row.id===selectedProduct) ?? products[0];
+  const activeProduct=products.find(row=>row.id===active?.productPolicyId);
 
   useEffect(()=>{
     const controller=new AbortController();
@@ -73,6 +78,9 @@ export function StagingPortal({preferredAccount}:{preferredAccount?:string}) {
     if (!id) return;
     const controller=new AbortController();
     const read=<T,>(name:string)=>request<T>("accounts/"+id+"/"+name,undefined,controller.signal);
+    void read<{rows:RecordRow[]}>("leverage").then(result=>{
+      if (!controller.signal.aborted) setLeverageHistory({account:id,rows:result.rows});
+    }).catch(()=>{if (!controller.signal.aborted) setLeverageHistory(undefined);});
     void Promise.all([
       read<{valuation:Valuation}>("valuation"),read<{rows:RecordRow[]}>("positions"),read<{rows:RecordRow[]}>("instructions"),
       read<{rows:RecordRow[]}>("history"),read<{rows:RecordRow[]}>("transactions"),
@@ -145,6 +153,34 @@ export function StagingPortal({preferredAccount}:{preferredAccount?:string}) {
           </select></label>
           <p>Account ID <code>{active.account_id}</code></p>
           {active.accountType && <p>{active.accountType} · 1:{active.leverage} · Policy {active.productPolicyId}</p>}
+          {activeProduct?.instruments?.length ? <p>Product instruments {activeProduct.instruments.map(item=>item.symbol).join(", ")}</p> : null}
+          {activeProduct?.leverageChanges && active.eligible && <form className="stack" onSubmit={event=>{
+            event.preventDefault();
+            const leverage=String(new FormData(event.currentTarget).get("leverage"));
+            if (leverageRequest.current?.account!==active.account_id || leverageRequest.current.leverage!==leverage)
+              leverageRequest.current={account:active.account_id,leverage,key:crypto.randomUUID()};
+            setBusy(true);
+            void request("accounts/"+active.account_id+"/leverage",{action:"request",leverage,key:leverageRequest.current.key})
+              .then(()=>{leverageRequest.current=undefined;setNotice("Leverage request recorded.");refresh(value=>value+1);})
+              .catch(()=>setFailure("The leverage request could not be recorded. Check your permitted options and existing requests."))
+              .finally(()=>setBusy(false));
+          }}>
+            <p>Approved leverage changes apply to new exposure. Cancel working pending orders before Finance approval.</p>
+            <label className="field">Requested leverage<select name="leverage" required>
+              <option value="">Select leverage</option>
+              {activeProduct.leverages.filter(value=>value!==active.leverage).map(value=><option key={value} value={value}>1:{value}</option>)}
+            </select></label>
+            <button className="action" disabled={busy}>Request leverage change</button>
+          </form>}
+          {leverageHistory?.account===active.account_id && leverageHistory.rows.length>0 && <ul>
+            {leverageHistory.rows.map(row=><li key={row.id}>1:{row.from_leverage} to 1:{row.to_leverage} · {row.status} {row.reason}
+              {row.status==="requested" && <button className="action" disabled={busy} onClick={()=>{
+                setBusy(true);
+                void request("accounts/"+active.account_id+"/leverage",{action:"cancelled",id:row.id,reason:"Customer cancellation"})
+                  .then(()=>refresh(value=>value+1)).catch(()=>setFailure("The leverage request could not be cancelled."))
+                  .finally(()=>setBusy(false));
+              }}>Cancel request</button>}</li>)}
+          </ul>}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             {[["Balance",records?.valuation.actualBalance ?? active.balance],["Equity",records ? records.valuation.equity : active.equity],
               ["Used margin",records ? records.valuation.usedMargin : active.used_margin],["Free margin",records ? records.valuation.freeMargin : active.free_margin],
@@ -163,7 +199,10 @@ export function StagingPortal({preferredAccount}:{preferredAccount?:string}) {
       <Panel title="Create staging account">
         {products.length>0 && <ul className="grid gap-2 sm:grid-cols-2">{products.map(offer=><li key={offer.id} className="rounded-lg border border-current/15 p-3">
           <p className="font-semibold">{offer.accountType}</p>
-          <p>{offer.assetClass ?? "Instrument-specific"} · {offer.currencies.join(", ")} · {offer.leverages.map(value=>"1:"+value).join(", ")}</p>
+          <p>{offer.assetClass ?? "Multi-asset"} · {offer.currencies.join(", ")} · {offer.leverages.map(value=>"1:"+value).join(", ")}</p>
+          {offer.instruments?.length ? <p>{offer.instruments.map(item=>item.symbol).join(", ")}</p> : null}
+          {offer.minimumBalance && <p>Minimum balance for new exposure {Object.entries(offer.minimumBalance)
+            .map(([currency,amount])=>amount+" "+currency).join(", ")}</p>}
           <p>{offer.commission ? `Commission ${offer.commission.amount} ${offer.commission.currency} · ${offer.commission.method.replaceAll("_"," ")}`
             : "Instrument commission applies"}</p>
           {offer.jurisdiction && <p>Requires current {offer.jurisdiction} classification</p>}

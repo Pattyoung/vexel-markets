@@ -57,7 +57,7 @@ export async function browserStaging(connectionString:string,origin:string|strin
       GRANT USAGE ON ALL SEQUENCES IN SCHEMA vexel_live TO ${role}`);
     await owner.query(`GRANT INSERT ON vexel_live.accounts,vexel_live.account_books,vexel_live.account_eligibility,
       vexel_live.staging_account_configurations,vexel_live.staging_account_closures,vexel_live.staging_customer_jurisdictions,
-      vexel_live.staging_product_controls TO ${role}`);
+      vexel_live.staging_product_controls,vexel_live.staging_leverage_requests,vexel_live.staging_leverage_decisions TO ${role}`);
     const id=(await owner.query("SELECT database_id FROM vexel_live.environment")).rows[0].database_id;
     let token="";
     const financeSubject=randomUUID(),financeToken="test.finance."+randomUUID();
@@ -105,7 +105,7 @@ export async function browserStaging(connectionString:string,origin:string|strin
       const entitlement=await approve(id,"test_entitlement",{...band,purpose:"execution_fixture"});
       const spec=await approve(id,"specification",{...band,method:"linear",contractSize:"100",minLots:"0.1",maxLots:"5",lotStep:"0.1",
         ...(riskOptions?.accountPortfolio ? {quoteCurrency:"USD",portfolioNotionalMultiplier:"1"} : {}),
-        ...(riskOptions?.maxProductLeverage ? {quoteCurrency:currency} : {}),
+        ...(riskOptions?.maxProductLeverage ? {quoteCurrency:currency,orderTypes:["market","limit","stop","stop_limit","protection"]} : {}),
         ...(riskOptions?.tickContract ? {method:"tick_value_v1",contractSize:"10",priceMultiplier:"25",tickValue:"0.25",
           minimumStopDistance:"0.10",orderTypes:["market","limit","stop","protection"],
           marketWindows:riskOptions.closedPrimary ? [] : [{opens:band.sessionFrom,closes:band.sessionTo}]} : {}),

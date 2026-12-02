@@ -15,6 +15,8 @@ export default function StagingPolicyWorkspace(){
   const [selected,setSelected]=useState("");
   const [accounts,setAccounts]=useState<{role:string;rows:{account_id:string;account_type:string;currency:string;leverage:number;policy_id:string;decision:string|null;eligible:boolean}[]}>();
   const [mfaEvents,setMfaEvents]=useState<{event:string;identity_id:string|null;occurred_at:string;correlation_id:string}[]>();
+  const [leverageChanges,setLeverageChanges]=useState<{id:string;account_id:string;from_leverage:number;to_leverage:number;
+    status:string;reason:string|null;expires_at:string;evidence:object|null}[]>();
   const version=workspace?.rows.find(row=>row.id===selected);
 
   async function request(path:string,body?:object){
@@ -56,7 +58,8 @@ export default function StagingPolicyWorkspace(){
     <p>Isolated staging · No real-money authority</p>
     <form onSubmit={load} className="grid max-w-xl gap-2">
       <label>Staff access token <input className="w-full rounded border p-2" type="password" autoComplete="off"
-        value={token} required onChange={event=>{setToken(event.target.value);setWorkspace(undefined);setAccounts(undefined);setMfaEvents(undefined);}} /></label>
+        value={token} required onChange={event=>{setToken(event.target.value);setWorkspace(undefined);setAccounts(undefined);
+          setMfaEvents(undefined);setLeverageChanges(undefined);}} /></label>
       <button className="rounded border p-2" disabled={busy}>Load policies</button>
     </form>
     <div className="flex flex-wrap gap-2">
@@ -64,8 +67,31 @@ export default function StagingPolicyWorkspace(){
         .then(setAccounts,error=>setStatus(error.message))}>Load staging accounts</button>
       <button className="rounded border p-2" disabled={busy || !token} onClick={()=>void request("/mfa-events")
         .then(result=>setMfaEvents(result.rows),error=>setStatus(error.message))}>Load MFA security events</button>
+      <button className="rounded border p-2" disabled={busy || !token} onClick={()=>void request("/leverage")
+        .then(result=>setLeverageChanges(result.rows),error=>setStatus(error.message))}>Load leverage requests</button>
     </div>
     {status && <p role="status">{status.replaceAll("_"," ")}</p>}
+    {leverageChanges && <section className="space-y-2"><h2>Leverage requests</h2>
+      {leverageChanges.length===0 && <p>No leverage requests recorded.</p>}
+      {leverageChanges.map(change=><article key={change.id} className="rounded border p-3">
+        <p><code>{change.account_id}</code> · 1:{change.from_leverage} to 1:{change.to_leverage} · {change.status}</p>
+        <p>{change.reason ?? "Expires "+change.expires_at}</p>
+        {change.evidence && <details><summary>Decision evidence</summary><pre className="overflow-auto">{JSON.stringify(change.evidence,null,2)}</pre></details>}
+        {(accounts?.role ?? workspace?.role)==="finance" && change.status==="requested" && <form className="grid gap-2" onSubmit={event=>{
+          event.preventDefault();
+          const terms=Object.fromEntries(new FormData(event.currentTarget));
+          setBusy(true);
+          void request("/accounts/"+change.account_id+"/leverage",{...terms,id:change.id})
+            .then(async()=>{setLeverageChanges((await request("/leverage")).rows);setStatus("Leverage decision recorded");})
+            .catch(error=>setStatus(error.message)).finally(()=>setBusy(false));
+        }}>
+          <label>Leverage decision <select name="action"><option value="approved">Approve</option>
+            <option value="rejected">Reject</option></select></label>
+          <label>Decision reason <input name="reason" required maxLength={255} /></label>
+          <button className="rounded border p-2" disabled={busy}>Record leverage decision</button>
+        </form>}
+      </article>)}
+    </section>}
     {accounts && <section className="space-y-2">
       <h2>Staging account configurations</h2>
       {accounts.rows.length===0 && <p>No self-service accounts have been created.</p>}

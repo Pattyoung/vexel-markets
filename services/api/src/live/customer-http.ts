@@ -100,7 +100,8 @@ export class LiveCustomerApi {
         }
         await this.auth.accessEvent(actor,"staging_accounts_inspected",correlation);
         const {rows}=await this.pool.query(`SELECT a.account_id,a.customer_id,a.legal_entity,a.currency,
-          a.eligible,a.decision,a.valid_until,c.policy_id,c.account_type,c.leverage
+          a.eligible,a.decision,a.valid_until,c.policy_id,c.account_type,
+          vexel_live.current_product_leverage(a.account_id,clock_timestamp()) AS leverage
           FROM vexel_live.current_account_eligibility a JOIN vexel_live.staging_account_configurations c USING(account_id)
           ORDER BY a.account_id LIMIT 100`);
         reply(response,200,{environment:this.environment,role:actor.role,rows});return true;
@@ -113,6 +114,30 @@ export class LiveCustomerApi {
         reply(response,200,{environment:this.environment,rows});return true;
       }
       const accountReview=path.match(/^\/v1\/live\/operations\/staging-accounts\/([^/]+)\/review$/);
+      if (this.staging && path==="/v1/live/operations/staging-leverage" && request.method==="GET") {
+        if (!["finance","operations"].includes(actor.role)) {reply(response,403,{status:"forbidden"});return true;}
+        await this.auth.accessEvent(actor,"staging_leverage_inspected",correlation);
+        reply(response,200,{rows:await new StagingAccounts(this.pool).leverageRequests()});return true;
+      }
+      const leverageRoute=path.match(/^\/v1\/live\/(operations\/staging-accounts|accounts)\/([^/]+)\/leverage$/);
+      if (this.staging && leverageRoute && uuid.test(leverageRoute[2])) {
+        const role=leverageRoute[1]==="accounts" ? "customer" : "finance";
+        if (actor.role!==role) {reply(response,403,{status:"forbidden"});return true;}
+        const service=new StagingAccounts(this.pool);
+        const account=leverageRoute[2];
+        if (request.method==="GET" && role==="customer") {
+          reply(response,200,{rows:await service.leverageRequests(actor.id,account)});return true;
+        }
+        if (request.method==="POST") {
+          let body:Body;
+          try {body=await read(request);} catch {reply(response,400,{status:"invalid_body"});return true;}
+          const result=await service.leverageChange(actor.id,role,account,correlation,{
+            action:field(body,"action"),id:field(body,"id"),key:field(body,"key"),leverage:field(body,"leverage"),reason:field(body,"reason"),
+          });
+          reply(response,["requested","approved","rejected","cancelled"].includes(result.status)?200:result.status==="not_found"?404:409,result);
+          return true;
+        }
+      }
       if (this.staging && accountReview && uuid.test(accountReview[1]) && request.method==="POST") {
         if (actor.role!=="compliance_reviewer") {reply(response,403,{status:"forbidden"});return true;}
         let body:Body;
@@ -347,7 +372,8 @@ export class LiveCustomerApi {
 
   private async accounts(customer:string) {
     return (await this.pool.query(`SELECT a.account_id,a.currency,a.eligible,a.decision,b.balance::text,
-      c.policy_id AS "productPolicyId",c.account_type AS "accountType",c.leverage,
+      c.policy_id AS "productPolicyId",c.account_type AS "accountType",
+      vexel_live.current_product_leverage(a.account_id,clock_timestamp()) AS leverage,
       m.used_margin::text,CASE WHEN m.open_positions=0 THEN b.balance::text END AS equity,
       CASE WHEN m.open_positions=0 THEN b.balance::text END AS free_margin,'blocked' AS trading
       FROM vexel_live.current_account_eligibility a JOIN vexel_live.balances b USING(account_id)

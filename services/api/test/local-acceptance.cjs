@@ -118,7 +118,11 @@ async function main() {
         effectiveTo:new Date(Date.now()+3500000).toISOString(),
         terms:{accountType,legalEntity:"staging-fixture",currencies:["USD"],leverages,
           minimumLeverage:leverages[0],maximumLeverage:leverages.at(-1),maximumAccounts:4,customerIds,
-          marginModel:"notional_v1",maintenanceFraction:"0.5"},
+          marginModel:"notional_v1",maintenanceFraction:"0.5",
+          ...(accountType==="forex-training" ? {
+            instruments:[fixture.instrument,fixture.secondary.instrument].map(id=>({id,maxLeverage:10,orderTypes:["market","limit"]})),
+            assetClassLeverage:{forex:10,metals:10},leverageChanges:"new_exposure_v1",minimumBalance:{USD:"100"},
+          } : {})},
       },fixture.authorToken);
       for (const [step,token] of [["review",fixture.reviewerToken],["finance",fixture.financeToken],["activate",fixture.activatorToken]]) {
         await api(base,route+step,{versionId:proposal.versionId,reason},token);

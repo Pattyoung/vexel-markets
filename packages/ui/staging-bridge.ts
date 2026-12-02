@@ -49,8 +49,9 @@ export async function stagingBridge(request:Request,parts:string[]) {
     }
     const authentication=post && /^(auth\/(login|register|verify|reset|reset-confirm|refresh|recover-mfa)|security\/mfa\/(setup|confirm|recovery-codes))$/.test(route);
     const account=parts.length===3 && parts[0]==="accounts" && accountPattern.test(parts[1]) &&
-      ["valuation","positions","instructions","history","transactions"].includes(parts[2]);
-    const accountChange=post && (route==="accounts" || (parts.length===3 && parts[0]==="accounts" && accountPattern.test(parts[1]) && parts[2]==="deactivate"));
+      ["valuation","positions","instructions","history","transactions","leverage"].includes(parts[2]);
+    const accountChange=post && (route==="accounts" || (parts.length===3 && parts[0]==="accounts" && accountPattern.test(parts[1]) &&
+      ["deactivate","leverage"].includes(parts[2])));
     if (!authentication && !accountChange && (post || (!account && !["accounts","account-products","instruments","profile","security/sessions"].includes(route)))) {
       if (!(post && parts.length===4 && parts[0]==="security" && parts[1]==="sessions" && accountPattern.test(parts[2]) && parts[3]==="revoke"))
         return respond(404,{status:"not_found"});

@@ -36,15 +36,16 @@ export async function reconcileLiveAccount(client:PoolClient,account:string,exec
     SELECT *,CASE WHEN expected_version=1 THEN 0 ELSE
       (source_price-open_price)*abs(source_delta)*sign(open_delta)*contract_size END AS original_pnl,
       vexel_live.account_original_commission($1,spec,currency,abs(source_delta),source_price) AS original_fee,
+      coalesce(vexel_live.account_commission_terms($1,spec)->>'currency',currency) AS original_fee_currency,
       vexel_live.account_margin_requirement($1,specification_id,CASE WHEN opening_margin_at IS NOT NULL THEN opening_risk ELSE risk END,
         abs(quantity),currency,precision,coalesce(opening_margin_at,executed_at),open_price) AS expected_margin_evidence
     FROM reconstructed
   ), converted AS (
     SELECT *,vexel_live.convert_fx(specification_id,original_pnl,spec->>'profitCurrency',currency,precision,fx_at) AS expected_pnl_fx,
-      vexel_live.convert_fx(specification_id,-original_fee,coalesce(spec->'commission'->>'currency',currency),
+      vexel_live.convert_fx(specification_id,-original_fee,original_fee_currency,
         currency,precision,fx_at) AS expected_fee_fx,
       vexel_live.functional_fx(specification_id,original_pnl,spec->>'profitCurrency',fx_at) AS expected_functional_pnl,
-      vexel_live.functional_fx(specification_id,-original_fee,coalesce(spec->'commission'->>'currency',currency),fx_at)
+      vexel_live.functional_fx(specification_id,-original_fee,original_fee_currency,fx_at)
         AS expected_functional_fee
     FROM original
   ), expected AS (

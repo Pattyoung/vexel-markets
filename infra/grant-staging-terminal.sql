@@ -10,6 +10,7 @@ GRANT USAGE ON SCHEMA vexel_live TO vexel_staging_runtime;
 GRANT SELECT ON ALL TABLES IN SCHEMA vexel_live TO vexel_staging_runtime;
 GRANT INSERT ON vexel_live.accounts,vexel_live.account_books,vexel_live.account_eligibility,vexel_live.staging_account_configurations,
   vexel_live.staging_account_closures,vexel_live.staging_customer_jurisdictions,vexel_live.staging_product_controls TO vexel_staging_runtime;
+GRANT INSERT ON vexel_live.staging_leverage_requests,vexel_live.staging_leverage_decisions TO vexel_staging_runtime;
 GRANT INSERT ON vexel_live.identities,vexel_live.credentials,vexel_live.sessions,vexel_live.refresh_history,
   vexel_live.identity_challenges,vexel_live.identity_throttle,vexel_live.security_events,vexel_live.orders,
   vexel_live.fills,vexel_live.allocations,vexel_live.journals,vexel_live.audit_outbox,vexel_live.terminal_events,

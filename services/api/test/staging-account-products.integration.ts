@@ -29,8 +29,10 @@ test("opens only governed owned staging accounts and serializes the account limi
       effectiveFrom:new Date(Date.now()-1000).toISOString(),effectiveTo:new Date(Date.now()+600000).toISOString(),
       reason:"Isolated account product test",terms:{accountType:"fixture",legalEntity:"staging-fixture",currencies:["USD"],
         leverages:[5,10,20],minimumLeverage:5,maximumLeverage:20,maximumAccounts:1,customerIds:[customer.id],
-        marginModel:"notional_v1",maintenanceFraction:"0.5",jurisdiction:"ZZ",jurisdictionMaxLeverage:10,
-        assetClass:"forex",commission:{method:"per_lot",amount:"3",currency:"USD"}}},f.authorToken);
+        marginModel:"notional_v1",maintenanceFraction:"0.5",jurisdiction:"ZZ",jurisdictionMaxLeverage:10,leverageChanges:"new_exposure_v1",
+        instruments:[{id:f.instrument,maxLeverage:10,orderTypes:["market","limit"]},
+          {id:f.secondary!.instrument,maxLeverage:10,orderTypes:["market","limit"]}],
+        assetClassLeverage:{forex:10,metals:10},minimumBalance:{USD:"500"},commission:{method:"per_lot",amount:"3",currency:"USD"}}},f.authorToken);
     expect(proposal.body).toMatchObject({status:"recorded"});
     const policy=proposal.body.versionId,decision={versionId:policy,reason:"Fixture staff review"};
     expect((await call(policies+"review",decision,f.authorToken)).status).toBe(403);
@@ -41,7 +43,9 @@ test("opens only governed owned staging accounts and serializes the account limi
       validUntil:new Date(Date.now()+450000).toISOString()};
     expect((await call("operations/staging-jurisdiction",classification,f.operationsToken)).status).toBe(403);
     expect((await call("operations/staging-jurisdiction",classification,f.complianceToken)).body.status).toBe("recorded");
-    expect((await call("account-products",undefined,customer.token)).body.rows).toEqual([expect.objectContaining({id:policy,leverages:[5,10]})]);
+    expect((await call("account-products",undefined,customer.token)).body.rows).toEqual([expect.objectContaining({id:policy,leverages:[5,10],
+      instruments:[expect.objectContaining({id:f.instrument,assetClass:"forex"}),
+        expect.objectContaining({id:f.secondary!.instrument,assetClass:"metals"})]})]);
     expect((await call("account-products",undefined,other.token)).body.rows).toEqual([]);
     const input={policy,currency:"USD",leverage:"10",key:randomUUID()};
     expect((await call("accounts",input,other.token)).body.status).toBe("configuration_unavailable");
@@ -66,18 +70,19 @@ test("opens only governed owned staging accounts and serializes the account limi
     expect((await f.owner.query("SELECT count(*)::int AS count FROM vexel_live.audit_outbox WHERE kind LIKE 'staging.account.%'")).rows[0].count).toBe(4);
     const funded=(await call("accounts",{...input,key:randomUUID()},customer.token)).body.accountId;
     expect((await call("operations/staging-accounts/"+funded+"/review",reviewTerms,f.complianceToken)).body.status).toBe("recorded");
+    const quote=await f.quote("100","100.02");
+    const orders="accounts/"+funded+"/orders", order={type:"market",instrument:f.instrument,quote,side:"buy",price:"100.02"};
+    expect((await call(orders,{...order,lots:"0.1"},customer.token)).body.reason).toBe("account_product_restricted");
     const event=randomUUID();
     await f.owner.query("INSERT INTO vexel_live.test_opening_evidence VALUES($1,$2,800)",[event,funded]);
     await f.owner.query(`INSERT INTO vexel_live.journals(account_id,chart_id,entity,currency,event_id,kind,book,debit,credit,amount)
       SELECT account_id,chart_id,entity,currency,$2,'test_seed','customer','cash_control','customer_liability',800
       FROM vexel_live.account_books WHERE account_id=$1`,[funded,event]);
-    const quote=await f.quote("100","100.02");
     const instructions="accounts/"+funded+"/instructions";
-    expect((await call(instructions,{action:"place",kind:"limit",instrument:f.instrument,side:"buy",lots:"0.2",limit:"99"},customer.token)).body)
-      .toMatchObject({status:"working"});
+    const pending=(await call(instructions,{action:"place",kind:"limit",instrument:f.instrument,side:"buy",lots:"0.2",limit:"99"},customer.token)).body;
+    expect(pending).toMatchObject({status:"working"});
     const details="accounts/"+funded+"/valuation";
     expect((await call(details,undefined,customer.token)).body.valuation).toMatchObject({pendingMargin:"200.04"});
-    const orders="accounts/"+funded+"/orders", order={type:"market",instrument:f.instrument,quote,side:"buy",price:"100.02"};
     const trade=(await call(orders,{...order,lots:"0.5"},customer.token)).body;
     expect(trade).toMatchObject({status:"filled"});
     expect((await call(details,undefined,customer.token)).body.valuation)
@@ -93,6 +98,37 @@ test("opens only governed owned staging accounts and serializes the account limi
       expect(await reconcileLiveAccount(verifier,funded,[quote])).toMatchObject({reconciled:false,
         exceptions:expect.arrayContaining([expect.objectContaining({kind:"margin_evidence_mismatch"})])});
     } finally {await verifier.query("ROLLBACK");verifier.release();}
+    const metalQuote=await f.secondary!.quote("50","50.02");
+    const metal={...order,instrument:f.secondary!.instrument,quote:metalQuote,price:"50.02",lots:"0.1"};
+    expect((await call(instructions,{action:"place",kind:"stop",instrument:metal.instrument,
+      side:"buy",lots:"0.1",trigger:"51"},customer.token)).body.reason).toBe("account_product_restricted");
+    const metalTrade=(await call(orders,metal,customer.token)).body;
+    expect(metalTrade).toMatchObject({status:"filled"});
+    expect((await call(details,undefined,customer.token)).body.valuation)
+      .toMatchObject({usedMargin:"550.12",pendingMargin:"200.04"});
+    const close="accounts/"+funded+"/close";
+    expect((await call(close,{...metal,side:"sell",price:"50",positionId:metalTrade.positionId},customer.token)).body)
+      .toMatchObject({status:"filled"});
+    const leveragePath="accounts/"+funded+"/leverage";
+    const requestTerms={action:"request",key:randomUUID(),leverage:"5"};
+    const change=(await call(leveragePath,requestTerms,customer.token)).body;
+    expect(change).toMatchObject({status:"requested"});
+    expect((await call(leveragePath,requestTerms,customer.token)).body).toEqual(change);
+    expect((await call(leveragePath,{...requestTerms,key:randomUUID()},customer.token)).body.status).toBe("request_pending");
+    expect((await call(leveragePath,undefined,other.token)).body.rows).toEqual([]);
+    const reviewChange="operations/staging-accounts/"+funded+"/leverage";
+    const changeDecision={action:"approved",id:change.id,reason:"Finance fixture approved change"};
+    expect((await call(reviewChange,changeDecision,customer.token)).status).toBe(403);
+    expect((await call(reviewChange,changeDecision,f.financeToken)).body.status).toBe("pending_orders_block_change");
+    expect((await call(instructions,{action:"cancel",id:pending.id,revision:pending.revision},customer.token)).body.status).toBe("cancelled");
+    expect((await call(reviewChange,changeDecision,f.financeToken)).body.status).toBe("approved");
+    expect((await call("accounts",undefined,customer.token)).body.accounts.find((row:{account_id:string})=>row.account_id===funded).leverage).toBe(5);
+    expect((await call(details,undefined,customer.token)).body.valuation).toMatchObject({usedMargin:"500.1",reconciled:true});
+    const newExposure=(await call(orders,{...order,lots:"0.1"},customer.token)).body;
+    expect(newExposure).toMatchObject({status:"filled"});
+    expect((await call(details,undefined,customer.token)).body.valuation).toMatchObject({usedMargin:"700.14",reconciled:true});
+    expect((await call(close,{...order,side:"sell",price:"100",lots:"0.1",positionId:newExposure.positionId},customer.token)).body)
+      .toMatchObject({status:"filled"});
     expect((await call(policies+"suspend",decision,f.financeToken)).status).toBe(403);
     expect((await call(policies+"suspend",decision,f.activatorToken)).body.status).toBe("recorded");
     expect((await call("account-products",undefined,customer.token)).body.rows).toEqual([]);
@@ -101,9 +137,55 @@ test("opens only governed owned staging accounts and serializes the account limi
     expect((await call("account-products",undefined,customer.token)).body.rows).toHaveLength(1);
     expect((await call(policies+"retire",decision,f.activatorToken)).body.status).toBe("recorded");
     expect((await call(orders,{...order,lots:"0.1"},customer.token)).body.reason).toBe("account_product_restricted");
-    const close="accounts/"+funded+"/close";
     expect((await call(close,{...order,side:"sell",price:"100",lots:"0.2",positionId:trade.positionId},customer.token)).body)
       .toMatchObject({status:"filled"});
     expect((await call(details,undefined,customer.token)).body.valuation).toMatchObject({usedMargin:"300.06"});
+  } finally {await f.close();}
+});
+
+test("charges a product override in its original currency and reconciles the governed conversion",async()=>{
+  const f=await browserStaging(process.env.DATABASE_URL!,"http://localhost:3102",stagingTerminal,true,
+    {currency:"USD",primaryProfit:"EUR",secondaryProfit:"EUR"},{accountLeverage:10});
+  try {
+    async function call(path:string,body:object,token?:string) {
+      const response=await fetch(`http://127.0.0.1:${f.port}/v1/live/${path}`,{method:"POST",
+        headers:{"Content-Type":"application/json","Idempotency-Key":randomUUID(),...(token?{Authorization:"Bearer "+token}:{})},
+        body:JSON.stringify(body)});
+      return response.json();
+    }
+    const email="product-fx@example.test",password="staging-account-fixture";
+    await call("auth/register",{email,password});
+    await call("auth/verify",{token:f.challenge(),password});
+    const {accessToken}=await call("auth/login",{email,password});
+    const {rows:[identity]}=await f.owner.query("SELECT identity_id AS id FROM vexel_live.credentials WHERE email=$1",[email]);
+    const workflow="operations/staging-policy/";
+    const proposal=await call(workflow+"propose",{kind:"account_product",instrumentId:f.instrument,
+      effectiveFrom:new Date(Date.now()-1000).toISOString(),effectiveTo:new Date(Date.now()+600000).toISOString(),
+      reason:"FX fee fixture",terms:{accountType:"fx-fee",legalEntity:"staging-fixture",currencies:["USD"],
+        leverages:[10],minimumLeverage:10,maximumLeverage:10,maximumAccounts:1,customerIds:[identity.id],
+        commission:{method:"fixed",amount:"3",currency:"EUR"}}},f.authorToken);
+    expect(proposal.status).toBe("recorded");
+    for (const [action,token] of [["review",f.reviewerToken],["finance",f.financeToken],["activate",f.activatorToken]])
+      expect((await call(workflow+action,{versionId:proposal.versionId,reason:"FX fee fixture"},token)).status).toBe("recorded");
+    const {accountId}=await call("accounts",{policy:proposal.versionId,currency:"USD",leverage:"10",key:randomUUID()},accessToken);
+    expect(accountId).toBeDefined();
+    expect((await call("operations/staging-accounts/"+accountId+"/review",
+      {decision:"approved",evidence:"Isolated FX product",validUntil:new Date(Date.now()+120000).toISOString()},f.complianceToken)).status).toBe("recorded");
+    const event=randomUUID();
+    await f.owner.query("INSERT INTO vexel_live.test_opening_evidence VALUES($1,$2,800)",[event,accountId]);
+    await f.owner.query(`INSERT INTO vexel_live.journals(account_id,chart_id,entity,currency,event_id,kind,book,debit,credit,amount)
+      SELECT account_id,chart_id,entity,currency,$2,'test_seed','customer','cash_control','customer_liability',800
+      FROM vexel_live.account_books WHERE account_id=$1`,[accountId,event]);
+    const quote=await f.quote("100","100.02"),orders="accounts/"+accountId+"/orders";
+    const order={type:"market",instrument:f.instrument,quote,side:"buy",lots:"1",price:"100.02"};
+    expect(await call(orders,order,accessToken)).toMatchObject({status:"rejected",reason:"fx_conversion_unavailable"});
+    await f.fxPair("EUR","USD","1.10","1.11");
+    await f.fxPair("EUR","GBP","0.85","0.86");
+    expect(await call(orders,order,accessToken)).toMatchObject({status:"filled"});
+    const {rows:[fill]}=await f.owner.query("SELECT fx_evidence FROM vexel_live.fills");
+    expect(fill.fx_evidence.commission).toMatchObject({sourceAmount:"-3",amount:"-3.33",legs:[expect.objectContaining({side:"ask"})]});
+    const client=await f.owner.connect();
+    try {expect(await reconcileLiveAccount(client,accountId,[quote])).toMatchObject({actualBalance:"796.67",reconciled:true});}
+    finally {client.release();}
   } finally {await f.close();}
 });

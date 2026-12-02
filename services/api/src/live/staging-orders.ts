@@ -234,12 +234,13 @@ export class StagingOrders {
     const [min,max,step]=[row.spec.minLots,row.spec.maxLots,row.spec.lotStep].map(atoms);
     if (!min || !max || !step || quantity<min || quantity>max || quantity%step) return {status:"invalid_volume"};
     const {rows:[estimate]}=await this.pool.query(`WITH fee AS (
-      SELECT vexel_live.account_original_commission($9,$3,$7,$1::numeric,$8::numeric) AS original
+      SELECT vexel_live.account_original_commission($8,$3,$6,$1::numeric,$7::numeric) AS original,
+        coalesce(vexel_live.account_commission_terms($8,$3)->>'currency',$6) AS currency
     ) SELECT requirements->>'initial' AS margin,requirements->>'maintenance' AS "maintenanceMargin",
-      CASE WHEN $3::jsonb ? 'fx' THEN (abs((vexel_live.convert_fx($5,-original,$6,$7,$4,statement_timestamp())->>'amount')::numeric))::text
+      CASE WHEN $3::jsonb ? 'fx' THEN (abs((vexel_live.convert_fx($5,-original,fee.currency,$6,$4,statement_timestamp())->>'amount')::numeric))::text
         ELSE trim_scale(round(original,$4))::text END AS commission FROM fee
-      CROSS JOIN LATERAL vexel_live.account_margin_requirement($9,$5,$2,$1::numeric,$7,$4,statement_timestamp(),$10) requirements`,
-    [lots,row.risk,row.spec,row.precision,row.spread_version_id,row.spec.commission?.currency ?? row.currency,row.currency,row.ask,
+      CROSS JOIN LATERAL vexel_live.account_margin_requirement($8,$5,$2,$1::numeric,$6,$4,statement_timestamp(),$9) requirements`,
+    [lots,row.risk,row.spec,row.precision,row.spread_version_id,row.currency,side==="sell" ? row.bid : row.ask,
       account,side==="sell" ? row.bid : row.ask]);
     const financing=await this.estimateFinancing(row,lots,side,holdingDays);
     if (estimate.commission===null || estimate.margin===null) return {status:"unavailable",financing};

@@ -150,7 +150,9 @@ export class LiveExecution {
       WHERE s.instrument_id=$1 AND s.kind='specification' AND e.kind='execution' AND r.kind='risk' AND t.kind='test_entitlement'`,
     [order.instrument]);
     if (!authority) return reject("instrument_authority_unavailable");
-    if (!order.positionId && !await allowsStagingProduct(client,order.account,order.instrument,authority.risk))
+    const instruction=instructionId ? (await client.query(
+      "SELECT kind FROM vexel_live.staging_instructions WHERE id=$1 AND account_id=$2",[instructionId,order.account])).rows[0] : undefined;
+    if (!order.positionId && !await allowsStagingProduct(client,order.account,order.instrument,authority.risk,instruction?.kind ?? "market"))
       return reject("account_product_restricted");
     const {rows:[quote]}=await client.query(`SELECT q.*,trim_scale(q.bid)::text AS bid,trim_scale(q.ask)::text AS ask,
       trim_scale(q.reference_bid)::text AS reference_bid,trim_scale(q.reference_ask)::text AS reference_ask,
@@ -211,9 +213,10 @@ export class LiveExecution {
       return {status:"requote",orderId,offer:{id,quoteId:quote.id,price:executablePrice}};
     }
     const writer=new ExecutionWriter(undefined,{evaluate:async(db,req,position)=>{
-      const {rows:[contract]}=await db.query(`SELECT trim_scale(vexel_live.contract_multiplier($1))::text AS multiplier`,[spec]);
+      const {rows:[contract]}=await db.query(`SELECT trim_scale(vexel_live.contract_multiplier($1))::text AS multiplier,
+        vexel_live.account_commission_terms($2,$1)->>'currency' AS fee_currency`,[spec,req.account]);
       const governedFx=spec.fx!==undefined;
-      const feeCurrency=spec.commission?.currency ?? account.currency;
+      const feeCurrency=contract.fee_currency ?? account.currency;
       if (spec.fx?.exposure!==undefined && (spec.fx.exposure!=="deferred_commission_test_receivable_v1" ||
         spec.fx.functionalPosting!==true || !spec.commission?.currency || feeCurrency===spec.fx.functionalCurrency)) return;
       if (execution.model!=="instant" || execution.exactPrice!==true || execution.rounding!=="half_away_from_zero"

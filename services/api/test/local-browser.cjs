@@ -24,7 +24,9 @@ async function verifyStagingBrowser({channel,password,account,closeAmount,publis
     await page.getByRole("link",{name:"Return to staging portal"}).click();
     await expect(page.getByLabel("Staging trading account")).toHaveValue(account,{timeout:30000});
     await expect(page.getByText(closeAmount,{exact:true}).first()).toBeVisible({timeout:30000});
-    await expect(page.getByRole("listitem").filter({hasText:"forex-training"})).toBeVisible();
+    const training=page.getByRole("listitem").filter({hasText:"forex-training"});
+    await expect(training.getByText("STAGE-CFD, STAGE-METAL",{exact:true})).toBeVisible();
+    await expect(training.getByText("Minimum balance for new exposure 100 USD")).toBeVisible();
     await page.getByRole("combobox",{name:/Account type/}).selectOption({label:"forex-training"});
     await page.getByRole("combobox",{name:/Leverage/}).selectOption("10");
     const created=page.waitForResponse(response=>response.url().endsWith("/api/staging/accounts") &&

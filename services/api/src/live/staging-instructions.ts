@@ -91,7 +91,7 @@ export class StagingInstructions {
       const marks=await this.marks(client);
       const mark=marks.find(q=>q.instrumentId===instrument);
       if (!authority || !mark) return reject("automation_authority_unavailable");
-      if (kind!=="protection" && !await allowsStagingProduct(client,account,instrument,authority.risk))
+      if (kind!=="protection" && !await allowsStagingProduct(client,account,instrument,authority.risk,kind))
         return reject("account_product_restricted");
       if (authority.specification.orderTypes!==undefined && (!Array.isArray(authority.specification.orderTypes) ||
         !authority.specification.orderTypes.includes(kind))) return reject("order_type_unavailable");

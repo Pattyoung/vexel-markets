@@ -101,6 +101,7 @@ function mintFixture() {
   await app.listen(0,"127.0.0.1");
   base=await app.getUrl();
   const catalog=await staff(db,"catalog"),finance=await staff(db,"finance"),ops=await staff(db,"operations");
+  const identityReviewer=await staff(db,"operations");
   const from=new Date(Date.now()-2000).toISOString(),to=new Date(Date.now()+180000).toISOString();
   async function approve(kind:string,scope:string,settings:object) {
     const proposal=await call("/admin/finance-authority/versions",catalog,{kind,scope,terms:settings,startsAt:from,endsAt:to});
@@ -185,6 +186,7 @@ function mintFixture() {
   const destination=Wallet.createRandom().address;
   const withdrawal={assetId:native,destination,units:parseEther("0.1").toString()};
   const reqKey=randomUUID();
+  expect((await call(first+"/withdrawals",ops,withdrawal,randomUUID())).status).toBe(403);
   expect((await call(first+"/withdrawals",clients[0],withdrawal,reqKey)).status).toBe(409);
   process.env.VEXEL_LOCAL_DOCUMENT_RETENTION_DAYS="7";
   const document={contentType:"application/pdf",document:Buffer.from("%PDF-1.4\nfictional check").toString("base64")};
@@ -204,7 +206,7 @@ function mintFixture() {
   const identity="/admin/identity/"+submission.body.id;
   expect((await call(identity+"/document",clients[1])).status).toBe(403);
   expect((await call(identity+"/review",finance,{decision:"approved",feedback:"Fictional test identity checked"})).status).toBe(403);
-  expect((await call(identity+"/review",ops,{decision:"approved",feedback:"Fictional test identity checked"})).body.status).toBe("approved");
+  expect((await call(identity+"/review",identityReviewer,{decision:"approved",feedback:"Fictional test identity checked"})).body.status).toBe("approved");
   const request=await call(first+"/withdrawals",clients[0],withdrawal,reqKey);
   expect(request.body).toMatchObject({status:"pending_approval"});
   expect((await call(first+"/withdrawals",clients[0],withdrawal,reqKey)).body).toEqual(request.body);
@@ -232,6 +234,8 @@ function mintFixture() {
     unsigned:expect.any(String),fee:expect.any(String)});
   expect(signatures).toBe(0);
   expect((await call(decision,ops,{decision:"approved",reviewId:randomUUID()})).status).toBe(409);
+  expect(await call(decision,identityReviewer,{decision:"approved",reviewId:review.body.reviewId})).toMatchObject({status:409,
+    body:{message:"Withdrawal approval requires a different staff member from the identity reviewer"}});
   expect((await call(decision,ops,{decision:"approved",reviewId:review.body.reviewId})).body.status).toBe("approved");
   await expect(service.process(request.body.id,{async sign(_,unsigned) {
     const tx=Transaction.from(unsigned);

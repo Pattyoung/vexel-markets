@@ -75,7 +75,7 @@ export class CryptoWithdrawals {
       const {rows:[request]}=await client.query("SELECT actor_id FROM vexel.crypto_withdrawals WHERE id=$1 FOR UPDATE",[id]);
       if (!request) throw new NotFoundException("Withdrawal not found");
       if (request.actor_id===ctx.actor.id) throw new ConflictException("Requester cannot approve a withdrawal");
-      if (decision==="approved") await requireWithdrawalIdentity(client,request.actor_id);
+      if (decision==="approved") await requireWithdrawalIdentity(client,request.actor_id,ctx.actor.id);
       const {rows:[existing]}=await client.query("SELECT decision,review_id FROM vexel.crypto_withdrawal_decisions WHERE withdrawal_id=$1",[id]);
       if (existing && (existing.decision!==decision || (decision==="approved" && existing.review_id!==reviewId))) throw new ConflictException("Withdrawal already has a decision");
       if (decision==="approved" && (!reviewId || !(await client.query(
@@ -105,15 +105,15 @@ export class CryptoWithdrawals {
         if (ctx.actor.role!=="operations") throw new NotFoundException("Withdrawal unavailable");
         await lockActor(client,ctx.actor);
       }
-      const {rows:[request]}=await client.query(`SELECT w.*,w.atomic_units::text,a.entity,d.decision,d.review_id
+      const {rows:[request]}=await client.query(`SELECT w.*,w.atomic_units::text,a.entity,d.decision,d.review_id,d.actor_id AS withdrawal_approver
         FROM vexel.crypto_withdrawals w LEFT JOIN vexel.crypto_withdrawal_decisions d ON d.withdrawal_id=w.id
         JOIN vexel.accounting_assignments a ON a.account_id=w.account_id WHERE w.id=$1 FOR UPDATE OF w`,[id]);
       if (!request || request.decision==="rejected" || (requireApproval && request.decision!=="approved")) {
         throw new ConflictException("Manual withdrawal approval is required");
       }
-      await requireWithdrawalIdentity(client,request.actor_id);
+      await requireWithdrawalIdentity(client,request.actor_id,request.withdrawal_approver ?? undefined);
       const details={customerId:request.actor_id,accountId:request.account_id,assetVersion:request.asset_version,
-        destination:request.destination,units:request.atomic_units};
+        destination:request.destination,units:request.atomic_units,withdrawalApprover:request.withdrawal_approver ?? undefined};
       if ((await client.query("SELECT 1 FROM vexel.crypto_withdrawal_failures WHERE withdrawal_id=$1",[id])).rowCount) {
         throw new ConflictException("Withdrawals with a confirmed failure require a new request");
       }
@@ -168,7 +168,7 @@ export class CryptoWithdrawals {
   async process(id:string,signer:SigningBoundary,ctx?:ApiContext) {
     const prepared=await this.prepare(id,ctx,true);
     const raw=await this.db.transaction(async client=>{
-      await requireWithdrawalIdentity(client,prepared.customerId);
+      await requireWithdrawalIdentity(client,prepared.customerId,prepared.withdrawalApprover);
       await requirePayouts(client,prepared.chain.id);
       await client.query("SELECT 1 FROM vexel.crypto_signing_intents WHERE withdrawal_id=$1 FOR UPDATE",[id]);
       const {rows:[existing]}=await client.query<{raw_transaction:string}>(
@@ -187,7 +187,7 @@ export class CryptoWithdrawals {
     });
     const hash=await this.db.transaction(async client=>{
       if (ctx) await lockActor(client,ctx.actor);
-      await requireWithdrawalIdentity(client,prepared.customerId);
+      await requireWithdrawalIdentity(client,prepared.customerId,prepared.withdrawalApprover);
       await requirePayouts(client,prepared.chain.id);
       const published=await prepared.chain.adapter.broadcast(raw).catch(()=>undefined);
       if (!published) throw new ServiceUnavailableException("Broadcast outcome unknown. Retry the same signed transaction.");

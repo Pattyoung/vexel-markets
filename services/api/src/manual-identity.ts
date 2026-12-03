@@ -24,11 +24,14 @@ class IdentityReview {
   @IsString() @Length(5,300) feedback!: string;
 }
 
-export async function requireWithdrawalIdentity(client: PoolClient, actor: string) {
+export async function requireWithdrawalIdentity(client: PoolClient, actor: string, withdrawalApprover?:string) {
   await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,74131406))",[actor]);
-  const { rows: [latest] } = await client.query(statusQuery +
-    " WHERE s.customer_actor=$1 ORDER BY s.submitted_at DESC,s.id DESC LIMIT 1",[actor]);
-  if (latest?.status !== "approved") throw new ConflictException("Staff-reviewed identity verification is required for withdrawals");
+  const { rows: [latest] } = await client.query(`SELECT r.decision,r.reviewer FROM vexel.identity_submissions s
+    LEFT JOIN vexel.identity_reviews r ON r.submission_id=s.id
+    WHERE s.customer_actor=$1 ORDER BY s.submitted_at DESC,s.id DESC LIMIT 1`,[actor]);
+  if (latest?.decision !== "approved") throw new ConflictException("Staff-reviewed identity verification is required for withdrawals");
+  if (withdrawalApprover && latest.reviewer===withdrawalApprover)
+    throw new ConflictException("Withdrawal approval requires a different staff member from the identity reviewer");
 }
 
 @Controller()

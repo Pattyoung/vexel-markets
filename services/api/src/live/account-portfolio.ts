@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import type { ProductExposureRejection } from "../execution/writer";
 
 type Proposal={instruction?:string|null;instrument:string;specification:string;lots:string;side:string;trigger?:string;limit?:string};
 
@@ -16,7 +17,8 @@ export async function portfolioSnapshot(client:PoolClient,account:string,quotes:
 }
 
 export async function productConcentration(client:PoolClient,account:string,quotes:readonly string[],requested?:Proposal) {
-  const {rows:[row]}=await client.query<{assessment:PortfolioSnapshot|null}>(`SELECT vexel_live.product_concentration_snapshot(
+  const {rows:[row]}=await client.query<{assessment:(PortfolioSnapshot & {status:"current"|ProductExposureRejection})|null}>(
+    `SELECT vexel_live.product_concentration_snapshot(
     $1,$2,statement_timestamp(),$3,$4,$5,$6,$7,$8) AS assessment`,[account,quotes,requested?.instruction ?? null,
     requested?.instrument ?? null,requested?.specification ?? null,
     requested ? (requested.side==="sell" ? "-"+requested.lots : requested.lots) : null,requested?.trigger ?? null,requested?.limit ?? null]);

@@ -341,8 +341,9 @@ export class LiveExecution {
             [amounts.projected_equity,projected.totalMargin?.initial]);
           if (!funding.sufficient) return "insufficient_account_portfolio_margin";
         }
-        productExposure=await productConcentration(db,req.account,markIds,proposal);
-        if (productExposure && productExposure.status!=="current") return productExposure.status;
+        const concentration=await productConcentration(db,req.account,markIds,proposal);
+        productExposure=concentration;
+        if (concentration && concentration.status!=="current") return concentration.status;
       }
       return {contractVersion:authority.spec_id,policyVersion:authority.policy_id,entitlementVersion:authority.entitlement_id,
         riskVersion:authority.risk_id,remainingMargin:amounts.margin,realizedPnl:amounts.pnl,commissionAmount:amounts.fee,

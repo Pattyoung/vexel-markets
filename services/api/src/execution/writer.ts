@@ -42,10 +42,13 @@ export interface ApprovedPlan {
 
 // The evaluator must use this transaction for policy, permissions, session and risk checks,
 // including any locks needed for limits shared across accounts.
+export type ProductExposureRejection="product_exposure_unavailable"|"product_gross_limit"|"product_net_limit"|
+  "product_instrument_limit"|"product_asset_class_limit"|"product_correlated_group_limit";
+
 export interface ExecutionPolicy {
   evaluate(client: PoolClient, request: Readonly<ExecutionRequest>, position: Readonly<Position> | undefined):
     Promise<ApprovedPlan | "risk_rejected" | "fx_conversion_unavailable" | "pending_margin_reserved" | "margin_evidence_unavailable" |
-      "account_portfolio_unavailable" | "account_portfolio_limit" | "insufficient_account_portfolio_margin" | undefined>;
+      "account_portfolio_unavailable" | "account_portfolio_limit" | "insufficient_account_portfolio_margin" | ProductExposureRejection | undefined>;
 }
 
 export interface PreparedFill {

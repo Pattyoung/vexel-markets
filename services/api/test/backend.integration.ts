@@ -11,6 +11,7 @@ jest.setTimeout(30_000);
 let app: INestApplication;
 let db: Database;
 let base: string;
+let operator:string;
 const password = "isolated-demo-fixture";
 const invitation = process.env.DEMO_INVITATION_CODE;
 if (!invitation) throw new Error("Run this suite through test:integration");
@@ -23,6 +24,7 @@ beforeAll(async () => {
   await app.listen(0, "127.0.0.1");
   base = `${await app.getUrl()}/v1`;
   process.env.DEMO_API_URL = base;
+  operator=await staff("operations");
 });
 afterAll(async () => { await app?.close(); });
 
@@ -130,7 +132,7 @@ test("posts the virtual lifecycle once, protects account scope and survives conc
     contentType:"application/pdf",document:Buffer.from("%PDF-1.4\nfictional verification").toString("base64"),
   }});
   expect(document.status).toBe(201);
-  expect((await request("/admin/identity/"+document.body.id+"/review",{method:"POST",token:await staff("operations"),
+  expect((await request("/admin/identity/"+document.body.id+"/review",{method:"POST",token:operator,
     body:{decision:"approved",feedback:"Synthetic customer verified"}})).status).toBe(201);
   const results = await Promise.all([cash(owner.token, primary, "withdrawals", "50.35"), cash(owner.token, primary, "withdrawals", "50.35")]);
   expect(results.map(entry => entry.status).sort()).toEqual([201, 409]);
@@ -204,7 +206,6 @@ test("posts the virtual lifecycle once, protects account scope and survives conc
 });
 
 test("limits listing and administrative mutations to their assigned staff roles", async () => {
-  const operator = await staff("operations");
   const catalog = await staff("catalog");
   const customerInfo = await db.pool.query<{ id: string }>("SELECT id FROM vexel.customers ORDER BY created_at DESC LIMIT 1");
   const c = customerInfo.rows[0];
